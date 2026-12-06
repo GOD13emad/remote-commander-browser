@@ -35,9 +35,11 @@ It requires Python 3 and an already administrator-provisioned, matching
 root-owned sandbox helper. It does not invoke sudo, replace the shared
 desktop launcher, access existing profiles, or enable automatic updates.
 A successful installation exposes `INSTALL_ROOT/current/launch.sh` and
-retains a previous version when applicable. The legacy `install.sh`
-entry point is fresh-install only and refuses an existing shared launcher
-or desktop entry. The packaged legacy uninstaller does not remove
+retains a previous version when applicable. The fresh `install.sh TRUSTED_SANDBOX`
+entry point uses the same source installer as `scripts/install-local.sh`.
+It requires an already-provisioned matching helper under root-owned,
+non-writable system ancestors, never invokes sudo, and refuses an
+existing shared launcher or desktop entry. The packaged legacy uninstaller does not remove
 transactional version directories. Live installation and rollback still
 require the separate native and owner admission gates.
 

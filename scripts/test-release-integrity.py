@@ -241,6 +241,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
             (fixture / directory).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / "package-release.sh", fixture / "scripts" / "package-release.sh")
         shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
+        shutil.copyfile(ROOT / "scripts/install-local.sh", fixture / "scripts/install-local.sh")
         shutil.copyfile(ROOT / "scripts/linux_transactional_install.py", fixture / "scripts/linux_transactional_install.py")
         (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
         (fixture / "build/bin/chatgpt-cef-v2").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
@@ -276,6 +277,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
         tools.mkdir()
         shutil.copyfile(ROOT / "scripts/package-release.sh", fixture / "scripts/package-release.sh")
         shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
+        shutil.copyfile(ROOT / "scripts/install-local.sh", fixture / "scripts/install-local.sh")
         shutil.copyfile(ROOT / "scripts/linux_transactional_install.py", fixture / "scripts/linux_transactional_install.py")
         (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
         payload = "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n"
@@ -291,23 +293,22 @@ class ReleaseIntegrityTests(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(package.returncode, 0, package.stderr)
-        # Never execute sudo or change real ownership/SUID permissions.
-        sudo_stub = "\n".join([
-            "#!" + sys.executable,
-            "import os,pathlib,sys",
-            "a=sys.argv[1:]",
-            "if len(a)!=3 or a[:2] not in [['chown','root:root'],['chmod','4755']]: raise SystemExit(91)",
-            "if not pathlib.Path(a[2]).resolve().is_relative_to(pathlib.Path(os.environ['TEST_HOME']).resolve()): raise SystemExit(92)",
-            "raise SystemExit(0)",
-            "",
-        ])
+        # Pure packager/launcher fixture: the stat stub models a protected
+        # helper and its ancestors only. No real helper is executed, no
+        # privilege is created, and every sudo invocation fails.
+        trusted = self.root / "fixture protected helper"
+        trusted.write_text(payload, encoding="ascii")
+        sudo_stub = "#!/bin/sh\nexit 91\n"
         stat_stub = "\n".join([
             "#!" + sys.executable,
             "import os,pathlib,sys",
             "a=sys.argv[1:]",
-            f"expected=pathlib.Path(os.environ['TEST_HOME'])/'.local/share/chatgpt-cef-v2/runtime-v{VERSION}/chrome-sandbox'",
-            "if len(a)!=3 or a[:2]!=['-Lc','%a %U %G'] or pathlib.Path(a[2])!=expected: raise SystemExit(93)",
-            "print('4755 root root')",
+            "if len(a)!=4 or a[0]!='-Lc' or a[2]!='--': raise SystemExit(93)",
+            "p=pathlib.Path(a[3]).resolve()",
+            "helper=pathlib.Path(os.environ['FIXTURE_HELPER']).resolve()",
+            "if a[1]=='%u %g %a' and p==helper: print('0 0 4755')",
+            "elif a[1]=='%u %a' and p in helper.parents: print('0 777' if os.environ.get('FIXTURE_UNSAFE_PARENT')=='1' else '0 755')",
+            "else: raise SystemExit(94)",
             "",
         ])
         for name, content in (("sudo", sudo_stub), ("stat", stat_stub)):
@@ -315,7 +316,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
             (tools / name).chmod(0o755)
         env = {
             "HOME": str(home), "PATH": str(tools) + ":/usr/bin:/bin",
-            "TEST_HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+            "FIXTURE_HELPER": str(trusted), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
         }
         stage = fixture / "dist" / f"remote-commander-browser-v{VERSION}-linux-x86_64"
         # A fresh-install command must not overwrite an existing shared launcher.
@@ -323,7 +324,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
         launcher.parent.mkdir(parents=True)
         launcher.write_text("KEEP EXISTING LAUNCHER", encoding="utf-8")
         refused = subprocess.run(
-            ["bash", str(stage / "install.sh")], cwd=self.root, env=env,
+            ["bash", str(stage / "install.sh"), str(trusted)], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(refused.returncode, 22, refused.stderr)
@@ -345,8 +346,28 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertFalse(txn_root.exists())
         self.assertEqual(launcher.read_text(), "KEEP EXISTING LAUNCHER")
         launcher.unlink()
+        # The real native metadata (not the stub) rejects the unprivileged
+        # fixture before creating runtime or launch surfaces.
+        native_env = dict(env, PATH="/usr/bin:/bin")
+        refused = subprocess.run(
+            ["bash", str(stage / "install.sh"), str(trusted)], cwd=self.root,
+            env=native_env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(refused.returncode, 25, refused.stderr)
+        self.assertFalse((home / ".local/share/chatgpt-cef-v2").exists())
+        self.assertFalse(launcher.exists())
+        # A foreign-writable ancestor must also fail before mutation.
+        refused = subprocess.run(
+            ["bash", str(stage / "install.sh"), str(trusted)], cwd=self.root,
+            env=dict(env, FIXTURE_UNSAFE_PARENT="1"), capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(refused.returncode, 25, refused.stderr)
+        self.assertIn("PACKAGED_INSTALL_SANDBOX_ANCESTOR_UNTRUSTED", refused.stderr)
+        self.assertFalse((home / ".local/share/chatgpt-cef-v2").exists())
+        self.assertEqual((stage / "scripts/install-local.sh").read_bytes(),
+                         (ROOT / "scripts/install-local.sh").read_bytes())
         install = subprocess.run(
-            ["bash", str(stage / "install.sh")], cwd=stage, env=env,
+            ["bash", str(stage / "install.sh"), str(trusted)], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(install.returncode, 0, install.stderr)
@@ -373,40 +394,45 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertEqual(rejected.stdout, "")
         binary.write_bytes(original)
         sandbox = runtime / "chrome-sandbox"
-        sandbox.write_bytes(sandbox.read_bytes() + b"# TAMPER\n")
+        self.assertTrue(sandbox.is_symlink())
+        self.assertEqual(sandbox.resolve(), trusted.resolve())
+        helper_bytes = trusted.read_bytes()
+        trusted.write_bytes(helper_bytes + b"# TAMPER\\n")
         rejected = subprocess.run(
             [str(launcher)], env=env, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(rejected.returncode, 24, rejected.stderr)
         self.assertEqual(rejected.stdout, "")
+        trusted.write_bytes(helper_bytes)
 
-        # The archive must execute the guarded source uninstaller, not its
-        # historical separate unconditional rm/sudo-rm implementation.
         self.assertEqual((stage / "scripts/uninstall-local.sh").read_bytes(),
                          (ROOT / "scripts/uninstall-local.sh").read_bytes())
         newer = runtime.parent / "runtime-v9.9.9"
         newer.mkdir()
-        (newer / "chrome-sandbox").symlink_to(sandbox)
+        (newer / "chrome-sandbox").symlink_to(trusted)
         desktop = home / ".local/share/applications/chatgpt-cef-v2.desktop"
         profile = home / ".config/chatgpt-cef-v2"
         profile.mkdir(parents=True)
         (profile / "session").write_text("PRESERVE", encoding="utf-8")
-        denied = subprocess.run(
-            ["bash", str(stage / "uninstall.sh")], cwd=self.root, env=env,
-            capture_output=True, text=True, timeout=15,
-        )
-        self.assertEqual(denied.returncode, 44, denied.stderr)
-        self.assertIn("UNINSTALL_SANDBOX_REFERENCED_BY_ANOTHER_VERSION", denied.stderr)
-        self.assertTrue(sandbox.is_file())
-        self.assertTrue((newer / "chrome-sandbox").is_symlink())
-        self.assertTrue(launcher.is_file())
-        self.assertTrue(desktop.is_file())
         refused = subprocess.run(
             ["bash", str(stage / "uninstall.sh"), "--purge-profile"], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(refused.returncode, 2, refused.stderr)
         self.assertIn("PACKAGED_UNINSTALL_ARGUMENT_REFUSED", refused.stderr)
+        self.assertEqual((profile / "session").read_text(), "PRESERVE")
+        # A shared external helper is never deleted; the unrelated newer
+        # runtime and profile remain intact after retiring the old version.
+        removed = subprocess.run(
+            ["bash", str(stage / "uninstall.sh")], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(runtime.exists())
+        self.assertFalse(launcher.exists())
+        self.assertFalse(desktop.exists())
+        self.assertTrue((newer / "chrome-sandbox").is_symlink())
+        self.assertEqual(trusted.read_bytes(), helper_bytes)
         self.assertEqual((profile / "session").read_text(), "PRESERVE")
 
 

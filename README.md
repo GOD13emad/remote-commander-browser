@@ -79,10 +79,10 @@ Runtime self-test requires an X11 display and a correctly configured Chromium sa
 After building:
 
 ```bash
-./scripts/install-local.sh
+./scripts/install-local.sh TRUSTED_SANDBOX
 ```
 
-The installer copies the runtime to the user's local application directory and configures `chrome-sandbox` as `root:root` mode `4755` using `sudo`. Review the script before running it.
+The fresh installer copies the runtime to the user's local application directory and links an already administrator-provisioned matching root-owned mode-4755 helper in a protected system directory. It never invokes sudo, refuses existing launchers, and preserves profiles. Review the source and verify the helper and release provenance before running it.
 
 ## Architecture
 

@@ -89,11 +89,9 @@ if [[ "${1:-}" == '--purge-profile' && "$active_launcher" != true ]]; then
 fi
 
 if [[ -d "$RUNTIME" ]]; then
-  # chrome-sandbox may be root-owned; remove it explicitly with sudo if needed.
-  if [[ -e "$RUNTIME/chrome-sandbox" && ! -w "$RUNTIME/chrome-sandbox" ]]; then
-    sudo rm -f "$RUNTIME/chrome-sandbox"
-  fi
-  rm -rf "$RUNTIME"
+  # Unlink only this user-owned runtime; never follow an external helper
+  # symlink or invoke an elevated deletion. A permission failure stops here.
+  rm -rf -- "$RUNTIME"
 fi
 if [[ "$active_launcher" == true ]]; then
   rm -f "$LAUNCHER" "$DESKTOP"
