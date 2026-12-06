@@ -74,17 +74,17 @@ echo "RUNTIME=\$TARGET"
 echo "BINARY_SHA256=\$BIN_SHA"
 INSTALL
 
-cat > "$STAGE/uninstall.sh" <<UNINSTALL
+# Package the same guarded uninstaller tested from the source tree.
+# No duplicate deletion implementation or implicit profile purge.
+mkdir -p "$STAGE/scripts"
+cp "$ROOT/VERSION" "$STAGE/VERSION"
+install -m 0755 "$ROOT/scripts/uninstall-local.sh" "$STAGE/scripts/uninstall-local.sh"
+cat > "$STAGE/uninstall.sh" <<'UNINSTALL'
 #!/usr/bin/env bash
 set -euo pipefail
-TARGET="\$HOME/.local/share/chatgpt-cef-v2/runtime-v${VERSION}"
-rm -f "\$HOME/.local/bin/chatgpt-cef-v2" "\$HOME/.local/share/applications/chatgpt-cef-v2.desktop"
-if [[ -d "\$TARGET" ]]; then
-  [[ ! -e "\$TARGET/chrome-sandbox" ]] || sudo rm -f "\$TARGET/chrome-sandbox"
-  rm -rf "\$TARGET"
-fi
-echo "UNINSTALL=PASS"
-echo "Profile preserved at: \$HOME/.config/chatgpt-cef-v2"
+HERE=$(cd -- "$(dirname -- "$0")" && pwd -P)
+[[ $# -eq 0 ]] || { printf 'PACKAGED_UNINSTALL_ARGUMENT_REFUSED\n' >&2; exit 2; }
+exec bash "$HERE/scripts/uninstall-local.sh"
 UNINSTALL
 chmod 0755 "$STAGE/install.sh" "$STAGE/uninstall.sh"
 
@@ -92,7 +92,8 @@ cat > "$STAGE/README.txt" <<'TXT'
 Unofficial third-party ChatGPT CEF client for Linux.
 Run ./install.sh to install the runtime and configure Chromium's SUID sandbox.
 The installer requires sudo only to set chrome-sandbox to root:root mode 4755.
-The ChatGPT browser profile is stored separately under ~/.config/chatgpt-cef-v2.
+Run ./uninstall.sh to retire only this version; it refuses unsafe paths and shared sandbox dependencies.
+The ChatGPT browser profile is stored separately under ~/.config/chatgpt-cef-v2 and is preserved by packaged uninstall.
 See NOTICE.md and THIRD_PARTY_NOTICES.md.
 TXT
 

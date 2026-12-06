@@ -240,6 +240,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
         for directory in ("scripts", "build/bin", ".deps/cef"):
             (fixture / directory).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / "package-release.sh", fixture / "scripts" / "package-release.sh")
+        shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
         (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
         (fixture / "build/bin/chatgpt-cef-v2").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
         (fixture / "build/bin/chatgpt-cef-v2").chmod(0o755)
@@ -273,6 +274,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
         home.mkdir()
         tools.mkdir()
         shutil.copyfile(ROOT / "scripts/package-release.sh", fixture / "scripts/package-release.sh")
+        shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
         (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
         payload = "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n"
         for name in ("chatgpt-cef-v2", "chrome-sandbox"):
@@ -348,6 +350,36 @@ class ReleaseIntegrityTests(unittest.TestCase):
         )
         self.assertEqual(rejected.returncode, 24, rejected.stderr)
         self.assertEqual(rejected.stdout, "")
+
+        # The archive must execute the guarded source uninstaller, not its
+        # historical separate unconditional rm/sudo-rm implementation.
+        self.assertEqual((stage / "scripts/uninstall-local.sh").read_bytes(),
+                         (ROOT / "scripts/uninstall-local.sh").read_bytes())
+        newer = runtime.parent / "runtime-v9.9.9"
+        newer.mkdir()
+        (newer / "chrome-sandbox").symlink_to(sandbox)
+        desktop = home / ".local/share/applications/chatgpt-cef-v2.desktop"
+        profile = home / ".config/chatgpt-cef-v2"
+        profile.mkdir(parents=True)
+        (profile / "session").write_text("PRESERVE", encoding="utf-8")
+        denied = subprocess.run(
+            ["bash", str(stage / "uninstall.sh")], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(denied.returncode, 44, denied.stderr)
+        self.assertIn("UNINSTALL_SANDBOX_REFERENCED_BY_ANOTHER_VERSION", denied.stderr)
+        self.assertTrue(sandbox.is_file())
+        self.assertTrue((newer / "chrome-sandbox").is_symlink())
+        self.assertTrue(launcher.is_file())
+        self.assertTrue(desktop.is_file())
+        refused = subprocess.run(
+            ["bash", str(stage / "uninstall.sh"), "--purge-profile"], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("PACKAGED_UNINSTALL_ARGUMENT_REFUSED", refused.stderr)
+        self.assertEqual((profile / "session").read_text(), "PRESERVE")
+
 
 
     @unittest.skipUnless(os.name == "posix", "Linux runtime/symlink semantics")
