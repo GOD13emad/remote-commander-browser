@@ -241,6 +241,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
             (fixture / directory).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / "package-release.sh", fixture / "scripts" / "package-release.sh")
         shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
+        shutil.copyfile(ROOT / "scripts/linux_transactional_install.py", fixture / "scripts/linux_transactional_install.py")
         (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
         (fixture / "build/bin/chatgpt-cef-v2").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
         (fixture / "build/bin/chatgpt-cef-v2").chmod(0o755)
@@ -275,6 +276,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
         tools.mkdir()
         shutil.copyfile(ROOT / "scripts/package-release.sh", fixture / "scripts/package-release.sh")
         shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
+        shutil.copyfile(ROOT / "scripts/linux_transactional_install.py", fixture / "scripts/linux_transactional_install.py")
         (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
         payload = "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n"
         for name in ("chatgpt-cef-v2", "chrome-sandbox"):
@@ -316,6 +318,33 @@ class ReleaseIntegrityTests(unittest.TestCase):
             "TEST_HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
         }
         stage = fixture / "dist" / f"remote-commander-browser-v{VERSION}-linux-x86_64"
+        # A fresh-install command must not overwrite an existing shared launcher.
+        launcher = home / ".local/bin/chatgpt-cef-v2"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("KEEP EXISTING LAUNCHER", encoding="utf-8")
+        refused = subprocess.run(
+            ["bash", str(stage / "install.sh")], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(refused.returncode, 22, refused.stderr)
+        self.assertIn("PACKAGED_INSTALL_EXISTING_LAUNCHER_REFUSED", refused.stderr)
+        self.assertEqual(launcher.read_text(), "KEEP EXISTING LAUNCHER")
+        self.assertFalse((home / ".local/share/chatgpt-cef-v2").exists())
+        # Exercise the actual packaged transactional engine without any fake
+        # root privilege or SUID change: an untrusted helper must be refused.
+        self.assertEqual((stage / "scripts/linux_transactional_install.py").read_bytes(),
+                         (ROOT / "scripts/linux_transactional_install.py").read_bytes())
+        txn_root = self.root / "transaction root with spaces"
+        transaction = subprocess.run(
+            ["bash", str(stage / "install-transactional.sh"), str(txn_root),
+             str(stage / "runtime/chrome-sandbox")], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(transaction.returncode, 2, transaction.stderr)
+        self.assertIn("SANDBOX_TRUST_ROOT_MISSING", transaction.stderr)
+        self.assertFalse(txn_root.exists())
+        self.assertEqual(launcher.read_text(), "KEEP EXISTING LAUNCHER")
+        launcher.unlink()
         install = subprocess.run(
             ["bash", str(stage / "install.sh")], cwd=stage, env=env,
             capture_output=True, text=True, timeout=15,

@@ -29,6 +29,18 @@ source commit containing this document. Do not bypass native
 Chromium sandbox or system administrator approval for Linux
 setuid sandbox installation.
 
+The Linux archive includes the existing manual transactional installer
+as a separate entry point: `./install-transactional.sh INSTALL_ROOT TRUSTED_SANDBOX`.
+It requires Python 3 and an already administrator-provisioned, matching
+root-owned sandbox helper. It does not invoke sudo, replace the shared
+desktop launcher, access existing profiles, or enable automatic updates.
+A successful installation exposes `INSTALL_ROOT/current/launch.sh` and
+retains a previous version when applicable. The legacy `install.sh`
+entry point is fresh-install only and refuses an existing shared launcher
+or desktop entry. The packaged legacy uninstaller does not remove
+transactional version directories. Live installation and rollback still
+require the separate native and owner admission gates.
+
 ## Validation status at version-preparation time
 
 The parent Glass integration PR #135 has passing hosted Linux,
