@@ -102,7 +102,11 @@ test('R105 native stdout-fatal source gate remains fail-closed across line endin
  const from=script.indexOf(begin),to=script.indexOf(end);
  assert.ok(from>=0&&to>from,'native stdout must have a fail-closed fatal gate');
  const after=script.indexOf('[[ "$rc" -eq 0 ]]');
- const before=script.indexOf('LOG="$QA/chrome_debug.log"');
+ const before=script.indexOf('LOG="$PROFILE/chrome_debug.log"');
+ assert.doesNotMatch(script,/LOG="\$QA\/chrome_debug\.log"/,
+   'R105 must not read an earlier .qa success log');
+ assert.match(script,/\[\[ -f "\$LOG" && -r "\$LOG" && ! -L "\$LOG" \]\]/,
+   'current-profile log must pass freshness and symlink admission');
  assert.ok(after>=0&&before>after&&from>after&&to<before,
    'fatal stdout gate must be after process rc check, before normal PASS log checks');
  const body=script.slice(from+begin.length,to);
