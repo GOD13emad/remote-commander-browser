@@ -16,6 +16,7 @@ function runCase(mode) {
      '#!/usr/bin/env bash','set -euo pipefail',
      'for arg in "$@"; do case "$arg" in --cgwa-profile-dir=*) profile="$(printf %s "$arg" | cut -d= -f2-)";; esac; done',
      'printf "CGWA_SELFTEST PASS\\nCGWA_SHUTDOWN FINALIZE\\nCGWA_SHUTDOWN WINDOW_DESTROYED\\n" > "$profile/chrome_debug.log"',
+     'if [[ "$QA_MOCK_MODE" == log-fatal ]]; then printf "FATAL PRIVATE_SENTINEL_DO_NOT_ECHO\\n" >> "$profile/chrome_debug.log"; fi',
      'case "$QA_MOCK_MODE" in stack) printf "*** stack smashing detected ***: terminated\\n" >&2;; fatal) printf "FATAL child SIGSEGV\\n" >&2;; esac','exit 0',''
    ].join('\n'),{mode:0o700});
    fs.writeFileSync(path.join(root,'fakebin/stat'),[
@@ -24,9 +25,14 @@ function runCase(mode) {
      ' printf "4755 root root\\n"',
      'else exec /usr/bin/stat "$@"; fi',''
    ].join('\n'),{mode:0o700});
+   fs.writeFileSync(path.join(root,'fakebin/grep'),[
+     '#!/usr/bin/env bash',
+     'if [[ "${QA_MOCK_GREP_FATAL_ERROR:-0}" == "1" && "$1" == "-Eq" ]]; then exit 2; fi',
+     'exec /usr/bin/grep "$@"',''
+   ].join('\n'),{mode:0o700});
    return spawnSync('bash',[path.join(root,'scripts/runtime-self-test.sh')],{
      cwd:root,encoding:'utf8',timeout:8000,
-     env:{...process.env,DISPLAY:':mock-x11',QA_MOCK_MODE:mode,PATH:path.join(root,'fakebin')+':'+process.env.PATH}
+     env:{...process.env,DISPLAY:':mock-x11',QA_MOCK_MODE:mode,QA_MOCK_GREP_FATAL_ERROR:mode==='scan-error'?'1':'0',PATH:path.join(root,'fakebin')+':'+process.env.PATH}
    });
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 }
@@ -45,4 +51,16 @@ test('runtime self-test blocks FATAL SIGSEGV even when parent returns zero',{ski
  const x=runCase('fatal');
  assert.equal(x.status,30,x.stdout+x.stderr);
  assert.match(x.stderr,/fatal child diagnostic/);
+});
+
+test('runtime self-test redacts fatal CEF log instead of echoing private data',{skip},()=>{
+ const x=runCase('log-fatal');
+ assert.equal(x.status,29,x.stdout+x.stderr);
+ assert.match(x.stderr,/fatal CEF log diagnostic/);
+ assert.doesNotMatch(x.stderr,/PRIVATE_SENTINEL_DO_NOT_ECHO/);
+});
+test('runtime self-test refuses failed CEF log scan',{skip},()=>{
+ const x=runCase('scan-error');
+ assert.equal(x.status,31,x.stdout+x.stderr);
+ assert.match(x.stderr,/CEF log scan error/);
 });

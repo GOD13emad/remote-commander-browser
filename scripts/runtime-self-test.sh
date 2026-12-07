@@ -50,9 +50,14 @@ LOG="$QA/chrome_debug.log"
 grep -q 'CGWA_SELFTEST PASS' "$LOG" || { printf 'Tab lifecycle PASS marker missing.\n' >&2; exit 26; }
 grep -q 'CGWA_SHUTDOWN FINALIZE' "$LOG" || { printf 'Shutdown finalize marker missing.\n' >&2; exit 27; }
 grep -q 'CGWA_SHUTDOWN WINDOW_DESTROYED' "$LOG" || { printf 'Window-destroyed marker missing.\n' >&2; exit 28; }
-if grep -Eq 'FATAL|GPU process isn.t usable|segfault|stack smashing|trap' "$LOG"; then
-  grep -E 'FATAL|GPU process isn.t usable|segfault|stack smashing|trap' "$LOG" >&2
-  exit 29
-fi
+# Keep private diagnostics inside QA logs; never echo raw content.
+# Unlike a boolean grep gate, an I/O/regex failure must not be a clean PASS.
+log_fatal_scan_rc=0
+grep -Eq 'FATAL|GPU process isn.t usable|segfault|stack smashing|trap' "$LOG" || log_fatal_scan_rc=$?
+case "$log_fatal_scan_rc" in
+  0) printf 'RUNTIME_SELFTEST=FAIL fatal CEF log diagnostic; inspect private QA log.\n' >&2; exit 29 ;;
+  1) ;;
+  *) printf 'RUNTIME_SELFTEST=FAIL CEF log scan error.\n' >&2; exit 31 ;;
+esac
 
 printf 'RUNTIME_SELFTEST=PASS\n'
