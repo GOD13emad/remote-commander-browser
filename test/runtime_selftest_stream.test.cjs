@@ -15,7 +15,7 @@ function runCase(mode) {
    fs.writeFileSync(path.join(root,'build/bin/chatgpt-cef-v2'),[
      '#!/usr/bin/env bash','set -euo pipefail',
      'for arg in "$@"; do case "$arg" in --cgwa-profile-dir=*) profile="$(printf %s "$arg" | cut -d= -f2-)";; esac; done',
-     'printf "CGWA_SELFTEST PASS\\nCGWA_SHUTDOWN FINALIZE\\nCGWA_SHUTDOWN WINDOW_DESTROYED\\n" > "$profile/chrome_debug.log"',
+     'if [[ "$QA_MOCK_MODE" != stale-log ]]; then printf "CGWA_SELFTEST PASS\\nCGWA_SHUTDOWN FINALIZE\\nCGWA_SHUTDOWN WINDOW_DESTROYED\\n" > "$profile/chrome_debug.log"; fi',
      'if [[ "$QA_MOCK_MODE" == log-fatal ]]; then printf "FATAL PRIVATE_SENTINEL_DO_NOT_ECHO\\n" >> "$profile/chrome_debug.log"; fi',
      'case "$QA_MOCK_MODE" in stack) printf "*** stack smashing detected ***: terminated\\n" >&2;; fatal) printf "FATAL child SIGSEGV\\n" >&2;; esac','exit 0',''
    ].join('\n'),{mode:0o700});
@@ -30,6 +30,11 @@ function runCase(mode) {
      'if [[ "${QA_MOCK_GREP_FATAL_ERROR:-0}" == "1" && "$1" == "-Eq" ]]; then exit 2; fi',
      'exec /usr/bin/grep "$@"',''
    ].join('\n'),{mode:0o700});
+   if(mode==='stale-log'){
+     fs.mkdirSync(path.join(root,'.qa'),{recursive:true});
+     fs.writeFileSync(path.join(root,'.qa','chrome_debug.log'),
+       'CGWA_SELFTEST PASS\nCGWA_SHUTDOWN FINALIZE\nCGWA_SHUTDOWN WINDOW_DESTROYED\n');
+   }
    return spawnSync('bash',[path.join(root,'scripts/runtime-self-test.sh')],{
      cwd:root,encoding:'utf8',timeout:8000,
      env:{...process.env,DISPLAY:':mock-x11',QA_MOCK_MODE:mode,QA_MOCK_GREP_FATAL_ERROR:mode==='scan-error'?'1':'0',PATH:path.join(root,'fakebin')+':'+process.env.PATH}
@@ -63,4 +68,11 @@ test('runtime self-test refuses failed CEF log scan',{skip},()=>{
  const x=runCase('scan-error');
  assert.equal(x.status,31,x.stdout+x.stderr);
  assert.match(x.stderr,/CEF log scan error/);
+});
+
+test('runtime self-test denies a stale QA success log when the current profile produces none',{skip},()=>{
+ const x=runCase('stale-log');
+ assert.equal(x.status,25,x.stdout+x.stderr);
+ assert.match(x.stderr,/CEF debug log not produced/);
+ assert.doesNotMatch(x.stdout,/RUNTIME_SELFTEST=PASS/);
 });

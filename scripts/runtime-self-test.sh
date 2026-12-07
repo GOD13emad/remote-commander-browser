@@ -27,7 +27,6 @@ timeout 18 "$BIN" \
   >"$QA/runtime-selftest.out" 2>&1
 rc=$?
 set -e
-cp -f "$PROFILE/chrome_debug.log" "$QA/chrome_debug.log" 2>/dev/null || true
 
 [[ "$rc" -eq 0 ]] || { printf 'RUNTIME_SELFTEST=FAIL rc=%s\n' "$rc" >&2; exit 24; }
 # R105_OUTPUT_FATAL_BEGIN
@@ -45,8 +44,11 @@ case "$fatal_scan_rc" in
   *) printf 'RUNTIME_SELFTEST=FAIL captured output scan error.\n' >&2; exit 31 ;;
 esac
 # R105_OUTPUT_FATAL_END
-LOG="$QA/chrome_debug.log"
-[[ -f "$LOG" ]] || { printf 'CEF debug log not produced.\n' >&2; exit 25; }
+# Read only from this run's private, uniquely created profile. A stale
+# .qa/chrome_debug.log may be retained for diagnostics, never for admission.
+LOG="$PROFILE/chrome_debug.log"
+[[ -f "$LOG" && -r "$LOG" && ! -L "$LOG" ]] || { printf 'CEF debug log not produced.\n' >&2; exit 25; }
+cp -f -- "$LOG" "$QA/chrome_debug.log" || { printf 'CEF debug log snapshot failed.\n' >&2; exit 31; }
 grep -q 'CGWA_SELFTEST PASS' "$LOG" || { printf 'Tab lifecycle PASS marker missing.\n' >&2; exit 26; }
 grep -q 'CGWA_SHUTDOWN FINALIZE' "$LOG" || { printf 'Shutdown finalize marker missing.\n' >&2; exit 27; }
 grep -q 'CGWA_SHUTDOWN WINDOW_DESTROYED' "$LOG" || { printf 'Window-destroyed marker missing.\n' >&2; exit 28; }
