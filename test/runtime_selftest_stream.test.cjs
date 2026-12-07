@@ -35,10 +35,32 @@ function runCase(mode) {
      fs.writeFileSync(path.join(root,'.qa','chrome_debug.log'),
        'CGWA_SELFTEST PASS\nCGWA_SHUTDOWN FINALIZE\nCGWA_SHUTDOWN WINDOW_DESTROYED\n');
    }
-   return spawnSync('bash',[path.join(root,'scripts/runtime-self-test.sh')],{
+   const witness='EXTERNAL_OWNER_WITNESS_PRESERVE\n';
+   const external=path.join(root,'external-owner-witness');
+   if(mode==='qa-links'){
+     fs.writeFileSync(external,witness,{mode:0o600});
+     fs.mkdirSync(path.join(root,'.qa'),{recursive:true});
+     fs.symlinkSync(external,path.join(root,'.qa','runtime-selftest.out'));
+     fs.symlinkSync(external,path.join(root,'.qa','chrome_debug.log'));
+   }
+   if(mode==='qa-dir-link'){
+     const externalDir=path.join(root,'external-qa-directory');
+     fs.mkdirSync(externalDir);
+     fs.symlinkSync(externalDir,path.join(root,'.qa'),'dir');
+   }
+   const result=spawnSync('bash',[path.join(root,'scripts/runtime-self-test.sh')],{
      cwd:root,encoding:'utf8',timeout:8000,
      env:{...process.env,DISPLAY:':mock-x11',QA_MOCK_MODE:mode,QA_MOCK_GREP_FATAL_ERROR:mode==='scan-error'?'1':'0',PATH:path.join(root,'fakebin')+':'+process.env.PATH}
    });
+   if(mode==='qa-links'){
+     result.ownerWitness=fs.readFileSync(external,'utf8');
+     result.qaOutputIsLink=fs.lstatSync(path.join(root,'.qa','runtime-selftest.out')).isSymbolicLink();
+     result.qaLogIsLink=fs.lstatSync(path.join(root,'.qa','chrome_debug.log')).isSymbolicLink();
+   }
+   if(mode==='qa-dir-link'){
+     result.externalOutputCreated=fs.existsSync(path.join(root,'external-qa-directory','runtime-selftest.out'));
+   }
+   return result;
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 }
 const skip=process.platform!=='linux';
@@ -75,4 +97,19 @@ test('runtime self-test denies a stale QA success log when the current profile p
  assert.equal(x.status,25,x.stdout+x.stderr);
  assert.match(x.stderr,/CEF debug log not produced/);
  assert.doesNotMatch(x.stdout,/RUNTIME_SELFTEST=PASS/);
+});
+
+test('runtime self-test never overwrites unrelated files through existing QA symlinks',{skip},()=>{
+ const x=runCase('qa-links');
+ assert.equal(x.status,0,x.stdout+x.stderr);
+ assert.equal(x.ownerWitness,'EXTERNAL_OWNER_WITNESS_PRESERVE\n');
+ assert.equal(x.qaOutputIsLink,false);
+ assert.equal(x.qaLogIsLink,false);
+});
+
+test('runtime self-test denies a QA directory symlink before external writes',{skip},()=>{
+ const x=runCase('qa-dir-link');
+ assert.equal(x.status,31,x.stdout+x.stderr);
+ assert.match(x.stderr,/untrusted QA directory/);
+ assert.equal(x.externalOutputCreated,false);
 });
