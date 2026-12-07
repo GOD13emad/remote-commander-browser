@@ -265,6 +265,32 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertEqual(check.returncode, 0, check.stderr)
 
 
+    @unittest.skipUnless(os.name == "posix", "native POSIX symlink semantics")
+    def test_fresh_install_rejects_symlinked_executable_before_mutation(self):
+        fixture = self.root / "symlinked executable fresh-install"
+        build = fixture / "build" / "bin"
+        scripts = fixture / "scripts"
+        scripts.mkdir(parents=True)
+        build.mkdir(parents=True)
+        shutil.copyfile(ROOT / "scripts" / "install-local.sh", scripts / "install-local.sh")
+        (fixture / "VERSION").write_text(VERSION + "\n", encoding="ascii")
+        (build / "chrome-sandbox").write_text("INERT FIXTURE\n", encoding="ascii")
+        external = self.root / "external inert executable"
+        external.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        external.chmod(0o755)
+        (build / "chatgpt-cef-v2").symlink_to(external)
+        home = self.root / "symlinked-executable-home"
+        home.mkdir()
+        result = subprocess.run(
+            ["bash", str(scripts / "install-local.sh"), str(external)],
+            env={**os.environ, "HOME": str(home)},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 20, result.stderr)
+        self.assertIn("PACKAGED_INSTALL_PAYLOAD_MISSING", result.stderr)
+        self.assertFalse((home / ".local").exists())
+        self.assertTrue(external.is_file())
+
     @unittest.skipUnless(os.name == "posix", "native generated Linux installer and launcher")
     def test_generated_linux_installer_launcher_and_hash_guards(self):
         import sys
@@ -386,7 +412,21 @@ class ReleaseIntegrityTests(unittest.TestCase):
         runtime = home / ".local/share/chatgpt-cef-v2" / f"runtime-v{VERSION}"
         binary = runtime / "chatgpt-cef-v2"
         original = binary.read_bytes()
-        binary.write_bytes(original + b"# TAMPER\n")
+        outside = self.root / "external inert executable for launch"
+        outside.write_bytes(original)
+        outside.chmod(0o755)
+        binary.unlink()
+        binary.symlink_to(outside)
+        denied = subprocess.run(
+            [str(launcher)], env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(denied.returncode, 20, denied.stderr)
+        self.assertEqual(denied.stdout, "")
+        self.assertEqual(outside.read_bytes(), original)
+        binary.unlink()
+        binary.write_bytes(original)
+        binary.chmod(0o755)
+        binary.write_bytes(original + b"# TAMPER\\n")
         rejected = subprocess.run(
             [str(launcher)], env=env, capture_output=True, text=True, timeout=10,
         )

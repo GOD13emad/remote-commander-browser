@@ -14,7 +14,7 @@ APPROOT="$HOME/.local/share/chatgpt-cef-v2"
 RUNTIME="$APPROOT/runtime-v$VERSION"
 LAUNCHER="$HOME/.local/bin/chatgpt-cef-v2"
 DESKTOP="$HOME/.local/share/applications/chatgpt-cef-v2.desktop"
-[[ -x "$BUILD/chatgpt-cef-v2" && -f "$BUILD/chrome-sandbox" && ! -L "$BUILD/chrome-sandbox" ]] || { printf 'PACKAGED_INSTALL_PAYLOAD_MISSING\n' >&2; exit 20; }
+[[ -f "$BUILD/chatgpt-cef-v2" && ! -L "$BUILD/chatgpt-cef-v2" && -x "$BUILD/chatgpt-cef-v2" && -f "$BUILD/chrome-sandbox" && ! -L "$BUILD/chrome-sandbox" ]] || { printf 'PACKAGED_INSTALL_PAYLOAD_MISSING\n' >&2; exit 20; }
 [[ ! -e "$RUNTIME" && ! -L "$RUNTIME" ]] || { printf 'PACKAGED_INSTALL_TARGET_EXISTS\n' >&2; exit 20; }
 [[ "$(realpath -e -- "$HOME")" == "$HOME" ]] || { printf 'PACKAGED_INSTALL_HOME_REFUSED\n' >&2; exit 21; }
 for parent in "$HOME/.local" "$HOME/.local/share" "$APPROOT" "$HOME/.local/bin" "$HOME/.local/share/applications"; do
@@ -61,7 +61,7 @@ set -o noclobber
 BIN="$RUNTIME/chatgpt-cef-v2"
 SANDBOX="$RUNTIME/chrome-sandbox"
 fail(){ printf 'ChatGPT CEF V2: %s\n' "$1" >&2; exit "$2"; }
-[[ -x "$BIN" ]] || fail "executable missing" 20
+[[ -f "$BIN" && ! -L "$BIN" && -x "$BIN" ]] || fail "executable missing" 20
 [[ -L "$SANDBOX" && -f "$SANDBOX" ]] || fail "sandbox missing" 21
 [[ "$(realpath -e -- "$SANDBOX")" == "$EXPECTED_HELPER" ]] || fail "sandbox target mismatch" 22
 read -r uid gid mode < <(stat -Lc '%u %g %a' -- "$SANDBOX")
