@@ -482,5 +482,12 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "PRESERVE")
         self.assertTrue(runtime.is_dir())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX checked-out executable mode")
+    def test_uninstaller_retains_git_executable_bit(self):
+        # A shell script with mode 100644 cannot be directly invoked as shipped.
+        target = ROOT / "scripts" / "uninstall-local.sh"
+        self.assertTrue(os.access(target, os.X_OK),
+                        "uninstall-local.sh lost Git mode 100755")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
