@@ -10,13 +10,25 @@ const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const script=path.join(repo,'scripts','uninstall-local.sh');
 const source=fs.readFileSync(script,'utf8');
 function fixture(run){
- const home=fs.mkdtempSync(path.join(os.tmpdir(),'r213-cef-'));
+ const temporaryRoot=fs.realpathSync(os.tmpdir());
+ const home=fs.mkdtempSync(path.join(temporaryRoot,'r213-cef-'));
+ function withinHome(...segments){
+  if(segments.some(segment=>typeof segment!=='string'||!/^[A-Za-z0-9 ._-]+$/.test(segment)))
+   throw new Error('Unsafe fixture path segment');
+  const candidate=path.resolve(home,...segments);
+  const relative=path.relative(home,candidate);
+  if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))
+   throw new Error('Fixture path escaped generated HOME');
+  return candidate;
+ }
  try{
   const version=fs.readFileSync(path.join(repo,'VERSION'),'utf8').trim();
-  const runtime=path.join(home,'.local','share','chatgpt-cef-v2','runtime-v'+version);
-  const profile=path.join(home,'.config','chatgpt-cef-v2');
-  const launcher=path.join(home,'.local','bin','chatgpt-cef-v2');
-  const desktop=path.join(home,'.local','share','applications','chatgpt-cef-v2.desktop');
+  if(!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(version))
+   throw new Error('Invalid fixture runtime version');
+  const runtime=withinHome('.local','share','chatgpt-cef-v2','runtime-v'+version);
+  const profile=withinHome('.config','chatgpt-cef-v2');
+  const launcher=withinHome('.local','bin','chatgpt-cef-v2');
+  const desktop=withinHome('.local','share','applications','chatgpt-cef-v2.desktop');
   for(const p of [runtime,profile,path.dirname(launcher),path.dirname(desktop)])fs.mkdirSync(p,{recursive:true});
   fs.writeFileSync(path.join(runtime,'chrome-sandbox'),'FAKE_SANDBOX_KEEP');
   fs.writeFileSync(path.join(runtime,'chatgpt-cef-v2'),'FAKE_BINARY_KEEP');
@@ -26,8 +38,13 @@ function fixture(run){
   const execute=(...args)=>spawnSync('bash',[script,...args],{env:{...process.env,HOME:home},encoding:'utf8',timeout:5000});
   return run({home,runtime,profile,launcher,desktop,execute});
  }finally{
-  assert.ok(home.startsWith(path.join(os.tmpdir(),'r213-cef-')));
-  fs.rmSync(home,{recursive:true,force:true});
+  // Cleanup only the exact newly created canonical directory, never a redirected parent.
+  const canonicalHome=fs.realpathSync(home);
+  if(path.dirname(canonicalHome)!==temporaryRoot||
+     !/^r213-cef-[A-Za-z0-9_-]+$/.test(path.basename(canonicalHome))||
+     fs.lstatSync(home).isSymbolicLink())
+   throw new Error('Generated HOME confinement check failed');
+  fs.rmSync(canonicalHome,{recursive:true,force:true});
  }
 }
 test('R213 legacy uninstall and purge intents never remove a Browser login or runtime',()=>fixture(f=>{
