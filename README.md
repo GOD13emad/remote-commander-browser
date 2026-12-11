@@ -1,12 +1,18 @@
 # Remote Commander Browser
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GOD13emad/GOD13emad/main/assets/projects/RemoteCommanderBrowser-hero-20261030.png" alt="Remote Commander Browser — approved conceptual illustration of the desktop browser shell, not an application screenshot" width="720">
+</p>
+
 A hardened, cross-platform native browser shell for Remote Commander workflows, built with Chromium Embedded Framework (CEF), with native multi-tab controls, Persian/Arabic RTL support, voice/media permissions scoped to ChatGPT, session restore, and a modern minimal UI.
 
 > **Unofficial project.** This software is not affiliated with or endorsed by OpenAI. It loads `https://chatgpt.com/` and uses the normal ChatGPT sign-in flow.
 
 ## Release status
 
-**v0.8.1 candidate — live local Commander monitoring, cross-platform**
+**Published Stable v0.8.1 — live local Commander monitoring, cross-platform.** Current development `main` includes post-release work and is not itself a published update.
+
+Canonical source: [TandemVector-Labs/remote-commander-browser](https://github.com/TandemVector-Labs/remote-commander-browser). Previous Usefull-Skills paths are redirects; update new clone/setup instructions to use the canonical path.
 
 v0.8.1 keeps Browser-origin command authority disabled, but adds a native live monitor panel fed by an owner-private local snapshot written by Remote Commander Core. The panel reports Core identity, GUI-control readiness, background-browser readiness, durable workflow count, Agent Extension count, and active operation/lock counts on both Windows and Linux. Existing chat/project binding evidence remains an independent fail-closed read-only layer.
 

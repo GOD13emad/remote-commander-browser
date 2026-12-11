@@ -93,6 +93,24 @@ class ReleaseIntegrityTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(MODULE.IntegrityError):
                 MODULE.verify(value, self.release)
 
+    def test_maximum_size_adversarial_checksum_record_rejected(self):
+        # A near-miss 512-byte ASCII record must fail in bounded time.
+        # (64 hex + 2 spaces + 445 hostile name bytes + newline.)
+        record = "f" * 64 + "  " + "0" * 445 + "\n"
+        self.assertEqual(len(record.encode("ascii")), 512)
+        self.manifest.write_text(record, encoding="ascii")
+        self.rejected()
+
+    def test_nonhex_checksum_digest_rejected(self):
+        record = self.manifest.read_text(encoding="ascii")
+        self.manifest.write_text("g" + record[1:], encoding="ascii")
+        self.rejected()
+
+    def test_checksum_separator_must_be_two_spaces(self):
+        record = self.manifest.read_text(encoding="ascii")
+        self.manifest.write_text(record[:64] + " \t" + record[66:], encoding="ascii")
+        self.rejected()
+
     def test_cli_returns_nonzero_for_bad_hash(self):
         (self.release / self.setup).write_bytes(b"TAMPERED")
         import sys
@@ -128,6 +146,29 @@ class ReleaseIntegrityTests(unittest.TestCase):
             "      - uses:", 1
         )[0]
         self.assertNotIn("if($LASTEXITCODE -ne 0)", stage)
+
+    def test_r256_sigstore_provenance_is_fail_closed_before_browser_release(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        assert "permissions:\n  contents: read\n" in workflow
+        publish = workflow.split("\n  publish:\n", 1)[1]
+        for marker in ("if: github.event_name != 'pull_request'",
+                       "needs: [windows, linux, release-contract]",
+                       "contents: write", "id-token: write",
+                       "attestations: write", "artifact-metadata: write",
+                       "R256_RELEASE_PREATTEST_INTEGRITY_PASS",
+                       "uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
+                       "subject-path: 'dist/release/*'",
+                       "gh attestation verify",
+                       "R256_RELEASE_SIGNED_ATTESTATION_PASS subjects=",
+                       'test "$verified" -eq 7'):
+            self.assertIn(marker, publish)
+        self.assertLess(publish.index("R256_RELEASE_PREATTEST_INTEGRITY_PASS"),
+                        publish.index("uses: actions/attest@"))
+        self.assertLess(publish.index("uses: actions/attest@"),
+                        publish.index("gh attestation verify"))
+        self.assertLess(publish.index("gh attestation verify"),
+                        publish.index("gh release create"))
+        self.assertNotIn("continue-on-error: true", publish)
 
     @unittest.skipUnless(os.name == "posix", "native Linux package execution")
     def test_actual_packager_checksum_is_portable(self):
