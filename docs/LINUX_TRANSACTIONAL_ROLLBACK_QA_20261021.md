@@ -12,7 +12,7 @@ The command requires `--source`, `--install-root`, `--version` and
 `--trusted-sandbox`, and does not request sudo. The preapproved root-owned
 SUID sandbox must be exactly mode 4755 and SHA-256-equal to the source payload.
 No `--no-sandbox` or browser extension fallback is provided.
-The installer limits `--install-root` to the owner-local `~/.local/share/chatgpt-cef-v2` namespace (or a repository-pinned isolated test fixture). It rejects unrelated private directories before creating files; it does not authenticate a release publisher. The denied install-root preflight now runs before dereferencing a user-selected payload or hashing a sandbox helper; an out-of-namespace write target cannot trigger unrelated source reads during the failed attempt. QA fault/canary gates also precede payload I/O.
+The installer limits `--install-root` to the owner-local `~/.local/share/chatgpt-cef-v2` namespace (or a repository-pinned isolated test fixture). It rejects unrelated private directories before creating files; it does not authenticate a release publisher. The denied install-root preflight now runs before dereferencing a user-selected payload or hashing a sandbox helper; an out-of-namespace write target cannot trigger unrelated source reads during the failed attempt. The installer now uses only the canonical returned destination path after normalization and complete-directory-prefix admission, retaining separate lexical-ancestor symlink checks. QA fault/canary gates also precede payload I/O.
 
 ## Properties under test
 - Always deploys into a new immutable version directory, verifying the copied

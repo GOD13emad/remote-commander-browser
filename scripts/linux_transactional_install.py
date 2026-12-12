@@ -221,20 +221,24 @@ def owned_version_directory(root: Path, target: str) -> bool:
             digest.startswith(match.group(2)))
 
 
-def validate_install_namespace(real_root: Path, fixture: Path):
-    """Permit owner-local Browser state or the source-pinned isolated QA fixture.
+def validate_install_namespace(selected_root: Path, fixture: Path) -> Path:
+    """Return only a canonical path in the owner app or pinned QA namespace.
 
-    Refuse unrelated private directories before creating the first file; a
-    caller-selected --install-root must not be allowed to overwrite state in
-    e.g. ~/.ssh or unrelated application data. Publisher authenticity is a
-    separate gate and is not claimed by this check.
+    Normalize first, then compare complete directory prefixes with a path
+    separator. That keeps lookalike siblings, traversal and ancestor symlink
+    redirects outside the write boundary. No filesystem mutation occurs here.
+    This only controls the install destination, not publisher provenance.
     """
-    owner_data = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True) / ".local" / "share" / "chatgpt-cef-v2"
+    owner_data = (Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True) /
+                  ".local" / "share" / "chatgpt-cef-v2")
     qa_root = fixture.resolve(strict=False)
-    scoped_owner = real_root == owner_data or owner_data in real_root.parents
-    scoped_qa = real_root != qa_root and qa_root in real_root.parents
-    if not (scoped_owner or scoped_qa):
+    normalized = os.path.realpath(os.fspath(selected_root))
+    owner = os.fspath(owner_data)
+    qa = os.fspath(qa_root)
+    if not (normalized == owner or normalized.startswith(owner + os.sep) or
+            normalized.startswith(qa + os.sep)):
         raise InstallError("INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE")
+    return Path(normalized)
 
 
 def install(args):
@@ -244,8 +248,8 @@ def install(args):
            "INVALID_VERSION")
     # Check the requested write namespace BEFORE accessing an untrusted payload
     # or hashing a sandbox helper. A denied root must cause zero payload reads.
-    root = Path(os.path.abspath(args.install_root))
-    real_root = root.resolve(strict=False)
+    lexical_root = Path(os.path.abspath(args.install_root))
+    real_root = lexical_root.resolve(strict=False)
     fixture = (Path(__file__).resolve().parents[1] /
                "test" / "linux-swap-fixture-r1").resolve(strict=False)
     # Preserve the original INVALID_SOURCE_ROOT priority for aliases whose
@@ -260,10 +264,12 @@ def install(args):
     if getattr(args, "qa_canary", False):
         ensure(real_root.is_relative_to(fixture) and real_root != fixture,
                "PUBLIC_QA_CANARY_FORBIDDEN")
-    ensure(not root.is_symlink(), "SYMLINK_INSTALL_ROOT_REJECTED")
-    for ancestor in root.parents:
+    ensure(not lexical_root.is_symlink(), "SYMLINK_INSTALL_ROOT_REJECTED")
+    for ancestor in lexical_root.parents:
         ensure(not ancestor.is_symlink(), "INSTALL_ROOT_ANCESTOR_SYMLINK_REFUSED")
-    validate_install_namespace(real_root, fixture)
+    # Subsequent filesystem reads/writes MUST use the returned canonical
+    # allowlisted path, never the original caller-selected lexical spelling.
+    root = validate_install_namespace(real_root, fixture)
 
     source = Path(args.source).resolve(strict=True)
     helper = Path(args.trusted_sandbox).resolve(strict=True)

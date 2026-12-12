@@ -22,6 +22,15 @@ class InstallScopeTest(unittest.TestCase):
         for candidate in (approved, approved / "runtime-v0.8.3"):
             MOD.validate_install_namespace(candidate, fixture)
 
+    def test_approved_canonical_target_returned_after_normalization(self):
+        owner = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / ".local" / "share" / "chatgpt-cef-v2"
+        fixture = ROOT / "test" / "linux-swap-fixture-r1"
+        self.assertEqual(MOD.validate_install_namespace(owner / "a" / ".." / "runtime", fixture),
+                         owner / "runtime")
+        target = fixture / "case-123" / "app"
+        self.assertEqual(MOD.validate_install_namespace(target, fixture),
+                         target.resolve(strict=False))
+
     def test_private_qa_fixture_permitted_but_not_fixture_itself(self):
         fixture = ROOT / "test" / "linux-swap-fixture-r1"
         MOD.validate_install_namespace(fixture / "case-123" / "app", fixture)
