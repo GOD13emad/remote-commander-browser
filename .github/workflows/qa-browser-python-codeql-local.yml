@@ -117,5 +117,21 @@ jobs:
               first=loc(points[0].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
               last=loc(points[-1].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
               print(f"BROWSER_CODEQL_FLOW variant={variant} primary={primary} source={first} sink={last} hops={len(points)}")
+          # Metadata-only enumeration of CWE-22 candidates for exact-source
+          # triage. Never log raw SARIF, source text, arbitrary paths, arguments,
+          # user data, tool messages, locations beyond repository basename/line.
+          path_findings=[x for x in results if x.get("ruleId")=="py/path-injection"]
+          if len(path_findings)>128:
+              raise SystemExit("BROWSER_CODEQL_PATH_TRIAGE_BOUND_EXCEEDED")
+          for item in path_findings:
+              positions=item.get("locations") or []
+              primary=loc(positions[0].get("physicalLocation",{})) if positions else "UNKNOWN:0"
+              flows=item.get("codeFlows") or []
+              threads=(flows[0].get("threadFlows") or []) if flows else []
+              points=(threads[0].get("locations") or []) if threads else []
+              first=loc(points[0].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
+              last=loc(points[-1].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
+              print(f"BROWSER_CODEQL_PATH_FLOW variant={variant} primary={primary} source={first} sink={last} hops={len(points)}")
+          print(f"BROWSER_CODEQL_PATH_TRIAGE_METADATA_COMPLETE variant={variant} counted={len(path_findings)}")
           print("BROWSER_CODEQL_EXECUTION_PASS_NOT_SECURITY_ACCEPTANCE")
           PY
