@@ -160,6 +160,16 @@ class TestTransactionalLinux(unittest.TestCase):
         self.assertIn("CURRENT_TARGET_NOT_OWNED", rejected.stderr)
         self.assertEqual(self.target(), "v-alias")
 
+    def test_regular_install_ancestor_symlink_rejected_before_mutation(self):
+        parent = self.tmp / "real-parent"
+        parent.mkdir()
+        alias = self.tmp / "linked-parent"
+        alias.symlink_to(parent, target_is_directory=True)
+        rejected = self.invoke(root=alias / "app")
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("INSTALL_ROOT_ANCESTOR_SYMLINK_REFUSED", rejected.stderr)
+        self.assertFalse((parent / "app").exists())
+
     def test_arbitrary_payload_symlink_rejected(self):
         (self.new/"escape").symlink_to(Path("/etc/hosts"))
         x=self.invoke(source=self.new)

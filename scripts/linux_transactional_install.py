@@ -250,6 +250,10 @@ def install(args):
     if getattr(args, "qa_canary", False):
         ensure(real_root.is_relative_to(fixture) and real_root != fixture,
                "PUBLIC_QA_CANARY_FORBIDDEN")
+    # Resolve the selected namespace before mutation: an ancestor symlink can
+    # redirect a lexical install root to an unintended filesystem location.
+    for ancestor in root.parents:
+        ensure(not ancestor.is_symlink(), "INSTALL_ROOT_ANCESTOR_SYMLINK_REFUSED")
     if not root.exists():
         root.mkdir(mode=0o700, parents=True)
     ensure(root.is_dir() and root.stat().st_uid == os.getuid() and
