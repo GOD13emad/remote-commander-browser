@@ -652,16 +652,16 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 2, refused.stderr)
         self.assertIn("PACKAGED_UNINSTALL_ARGUMENT_REFUSED", refused.stderr)
         self.assertEqual((profile / "session").read_text(), "PRESERVE")
-        # A shared external helper is never deleted; the unrelated newer
-        # runtime and profile remain intact after retiring the old version.
+        # NoRetire: even after a valid launch and verified rollback fixtures,
+        # neither old nor new runtime, launcher, desktop or profile is removed.
         removed = subprocess.run(
             ["bash", str(stage / "uninstall.sh")], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=15,
         )
-        self.assertEqual(removed.returncode, 0, removed.stderr)
-        self.assertFalse(runtime.exists())
-        self.assertFalse(launcher.exists())
-        self.assertFalse(desktop.exists())
+        self.assert_r213_denied(removed)
+        self.assertTrue(runtime.is_dir())
+        self.assertTrue(launcher.is_file())
+        self.assertTrue(desktop.is_file())
         self.assertTrue((newer / "chrome-sandbox").is_symlink())
         self.assertEqual(trusted.read_bytes(), helper_bytes)
         self.assertEqual((profile / "session").read_text(), "PRESERVE")
