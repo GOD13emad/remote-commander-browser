@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import sys
 
 class IntegrityError(ValueError):
@@ -20,28 +21,10 @@ def sha256(path: Path) -> str:
             h.update(block)
     return h.hexdigest()
 
-def valid_release_version(version: str) -> bool:
-    """Bounded linear-time ASCII parser for the existing release version grammar."""
-    if len(version) > 80:
-        return False
-    core, dash, suffix = version.partition("-")
-    parts = core.split(".")
-    if len(parts) != 3 or any(
-        not part or not part.isascii() or not part.isdecimal() for part in parts
-    ):
-        return False
-    if not dash:
-        return True
-    return (
-        bool(suffix)
-        and suffix.isascii()
-        and suffix[0].isalnum()
-        and all(char.isalnum() or char in ".-" for char in suffix[1:])
-    )
-
-
 def verify(version: str, directory: Path) -> dict[str, str]:
-    if not valid_release_version(version):
+    if len(version) > 80 or not re.fullmatch(
+        r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?", version
+    ):
         raise IntegrityError("Invalid release version")
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
@@ -95,15 +78,15 @@ def verify(version: str, directory: Path) -> dict[str, str]:
     return verified
 
 def trusted_cli_release_stage(value: Path) -> Path:
-    # A publishing command accepts only its own fixed dist/release directory.
-    # Pure verify() may still inspect disposable test fixtures.
+    """Admit only the canonical fixed producer stage for release CLI execution.
+
+    verify() remains usable for isolated fixtures without mutating the stage.
+    """
     repo_root = Path(__file__).resolve().parent.parent
     if Path.cwd().resolve() != repo_root or value != Path("dist") / "release":
         raise IntegrityError("RELEASE_STAGING_DIRECTORY_DENIED")
     dist_root = repo_root / "dist"
     candidate = dist_root / "release"
-    # Checking only the leaf misses an attacker-controlled dist -> outside symlink.
-    # All ancestors below the resolved repository root must be real directories.
     if (
         not dist_root.is_dir()
         or dist_root.is_symlink()
