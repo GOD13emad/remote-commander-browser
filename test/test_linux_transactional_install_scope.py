@@ -97,6 +97,45 @@ class InstallScopeTest(unittest.TestCase):
                                     "PUBLIC_QA_CANARY_FORBIDDEN"):
             MOD.install(self._untrusted_args(outside, qa_canary=True))
 
+    def test_post_validation_symlink_swap_refuses_before_payload_io(self):
+        """Inject a deterministic alias swap at the validator-to-write handoff.
+
+        Both the case root and outside sentinel are test-owned disposable paths.
+        The installer must refuse before it reads any untrusted payload or
+        touches the target of the newly introduced symlink.
+        """
+        from unittest import mock
+        fixture = (ROOT / "test" / "linux-swap-fixture-r1").resolve(strict=False)
+        fixture.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="case-race-", dir=fixture) as case:
+            with tempfile.TemporaryDirectory(prefix="outside-race-", dir=fixture.parent) as other:
+                candidate = Path(case) / "app"
+                victim = Path(other)
+                sentinel = victim / "unchanged.txt"
+                sentinel.write_text("RACE_TEST_SENTINEL", encoding="utf-8")
+                original = MOD.validate_install_namespace
+                intercepted = []
+
+                def swap_after_validation(requested, qa_fixture):
+                    allowed = original(requested, qa_fixture)
+                    self.assertEqual(allowed, candidate)
+                    self.assertFalse(candidate.exists())
+                    candidate.symlink_to(victim, target_is_directory=True)
+                    intercepted.append(True)
+                    return allowed
+
+                with mock.patch.object(MOD, "validate_install_namespace",
+                                       side_effect=swap_after_validation):
+                    with self.assertRaisesRegex(
+                            MOD.InstallError,
+                            "INSTALL_ROOT_REDIRECTED_AFTER_PREFLIGHT"):
+                        MOD.install(self._untrusted_args(candidate))
+                self.assertEqual(intercepted, [True])
+                self.assertEqual(sentinel.read_text(encoding="utf-8"),
+                                 "RACE_TEST_SENTINEL")
+                self.assertFalse((victim / ".swap.lock").exists())
+                self.assertFalse((victim / "current").exists())
+
     def test_traversal_normalized_before_scope_check(self):
         fixture = ROOT / "test" / "linux-swap-fixture-r1"
         approved = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / ".local" / "share" / "chatgpt-cef-v2"
