@@ -4,6 +4,7 @@ import importlib.util
 import os
 import pwd
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,33 @@ class InstallScopeTest(unittest.TestCase):
             with self.assertRaisesRegex(MOD.InstallError, "INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE"):
                 MOD.validate_install_namespace(
                     Path("/tmp/attacker-chosen-home/.local/share/chatgpt-cef-v2"), fixture)
+
+    @staticmethod
+    def _untrusted_args(root, *, fault="None", qa_canary=False):
+        # Neither source nor helper exists. A denied root must be rejected
+        # before the installer tries to resolve or read either one.
+        return SimpleNamespace(
+            version="0.8.3", source="/nonexistent/untrusted-payload",
+            trusted_sandbox="/nonexistent/untrusted-helper",
+            install_root=str(root), fault=fault, qa_canary=qa_canary)
+
+    def test_invalid_owner_write_namespace_fails_before_payload_io(self):
+        outside = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / ".ssh" / "browser"
+        with self.assertRaisesRegex(MOD.InstallError,
+                                    "INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE"):
+            MOD.install(self._untrusted_args(outside))
+
+    def test_public_fault_refused_before_payload_io(self):
+        outside = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / "Documents" / "browser"
+        with self.assertRaisesRegex(MOD.InstallError,
+                                    "PUBLIC_FAULT_INJECTION_FORBIDDEN"):
+            MOD.install(self._untrusted_args(outside, fault="AfterCandidateMove"))
+
+    def test_public_canary_refused_before_payload_io(self):
+        outside = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / "Documents" / "browser"
+        with self.assertRaisesRegex(MOD.InstallError,
+                                    "PUBLIC_QA_CANARY_FORBIDDEN"):
+            MOD.install(self._untrusted_args(outside, qa_canary=True))
 
     def test_traversal_normalized_before_scope_check(self):
         fixture = ROOT / "test" / "linux-swap-fixture-r1"

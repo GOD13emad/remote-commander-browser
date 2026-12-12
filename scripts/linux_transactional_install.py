@@ -233,7 +233,8 @@ def validate_install_namespace(real_root: Path, fixture: Path):
     qa_root = fixture.resolve(strict=False)
     scoped_owner = real_root == owner_data or owner_data in real_root.parents
     scoped_qa = real_root != qa_root and qa_root in real_root.parents
-    ensure(scoped_owner or scoped_qa, "INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE")
+    if not (scoped_owner or scoped_qa):
+        raise InstallError("INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE")
 
 
 def install(args):
@@ -241,23 +242,10 @@ def install(args):
     ensure(isinstance(args.version, str) and 1 <= len(args.version) <= 64 and
            re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,20}\.[0-9]{1,20}(?:-rc\.[0-9]{1,20})?", args.version) is not None,
            "INVALID_VERSION")
-    source = Path(args.source).resolve(strict=True)
+    # Check the requested write namespace BEFORE accessing an untrusted payload
+    # or hashing a sandbox helper. A denied root must cause zero payload reads.
     root = Path(os.path.abspath(args.install_root))
-    helper = Path(args.trusted_sandbox).resolve(strict=True)
     real_root = root.resolve(strict=False)
-    ensure(source.is_dir() and source != real_root and
-           not real_root.is_relative_to(source), "INVALID_SOURCE_ROOT")
-    ensure((source / "chatgpt-cef-v2").is_file() and
-           os.access(source / "chatgpt-cef-v2", os.X_OK), "BROWSER_EXE_MISSING")
-    ensure((source / "chrome-sandbox").is_file(), "BROWSER_SANDBOX_MISSING")
-    ensure(sha256(source / "chrome-sandbox") == sha256(helper),
-           "SANDBOX_PAYLOAD_HASH_MISMATCH")
-    hs = helper.stat()
-    ensure(hs.st_uid == 0 and stat.S_IMODE(hs.st_mode) == 0o4755 and
-           stat.S_ISREG(hs.st_mode), "SANDBOX_TRUST_ROOT_MISSING")
-    ensure(not root.is_symlink(), "SYMLINK_INSTALL_ROOT_REJECTED")
-    # Resolve every parent before any mkdir: a lexical path under the QA root
-    # could otherwise follow an ancestor symlink into a production directory.
     fixture = (Path(__file__).resolve().parents[1] /
                "test" / "linux-swap-fixture-r1").resolve(strict=False)
     if args.fault != "None":
@@ -266,15 +254,28 @@ def install(args):
     if getattr(args, "qa_canary", False):
         ensure(real_root.is_relative_to(fixture) and real_root != fixture,
                "PUBLIC_QA_CANARY_FORBIDDEN")
+    ensure(not root.is_symlink(), "SYMLINK_INSTALL_ROOT_REJECTED")
+    for ancestor in root.parents:
+        ensure(not ancestor.is_symlink(), "INSTALL_ROOT_ANCESTOR_SYMLINK_REFUSED")
+    validate_install_namespace(real_root, fixture)
+
+    source = Path(args.source).resolve(strict=True)
+    helper = Path(args.trusted_sandbox).resolve(strict=True)
+    ensure(source.is_dir() and source != real_root and
+           not real_root.is_relative_to(source), "INVALID_SOURCE_ROOT")
+    if getattr(args, "qa_canary", False):
         # A synthetic canary must execute only source belonging to the same
         # private QA fixture case, never an arbitrary user-supplied payload.
         ensure(source.is_relative_to(fixture) and source.parent == real_root.parent,
                "PRIVATE_QA_SOURCE_SCOPE_REQUIRED")
-    # Resolve the selected namespace before mutation: an ancestor symlink can
-    # redirect a lexical install root to an unintended filesystem location.
-    for ancestor in root.parents:
-        ensure(not ancestor.is_symlink(), "INSTALL_ROOT_ANCESTOR_SYMLINK_REFUSED")
-    validate_install_namespace(real_root, fixture)
+    ensure((source / "chatgpt-cef-v2").is_file() and
+           os.access(source / "chatgpt-cef-v2", os.X_OK), "BROWSER_EXE_MISSING")
+    ensure((source / "chrome-sandbox").is_file(), "BROWSER_SANDBOX_MISSING")
+    ensure(sha256(source / "chrome-sandbox") == sha256(helper),
+           "SANDBOX_PAYLOAD_HASH_MISMATCH")
+    hs = helper.stat()
+    ensure(hs.st_uid == 0 and stat.S_IMODE(hs.st_mode) == 0o4755 and
+           stat.S_ISREG(hs.st_mode), "SANDBOX_TRUST_ROOT_MISSING")
     if not root.exists():
         root.mkdir(mode=0o700, parents=True)
     ensure(root.is_dir() and root.stat().st_uid == os.getuid() and
