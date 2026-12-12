@@ -37,9 +37,14 @@ class HomeSubprocessApp final : public CefApp {
   IMPLEMENT_REFCOUNTING(HomeSubprocessApp);
 };
 
-void ConfigureProfileOverride(CefRefPtr<CefCommandLine> command_line) {
+bool ConfigureProfileOverride(CefRefPtr<CefCommandLine> command_line) {
+  const bool qa_mode = command_line &&
+      (command_line->HasSwitch("background-test") ||
+       command_line->HasSwitch("self-test") ||
+       command_line->HasSwitch("companion-self-test") ||
+       command_line->HasSwitch("shutdown-self-test"));
   if (!command_line || !command_line->HasSwitch("cgwa-profile-dir"))
-    return;
+    return !qa_mode;
   const CefString raw = command_line->GetSwitchValue("cgwa-profile-dir");
   // CEF parses switch values as --cgwa-profile-dir=PATH, not a separate argv.
   if (raw.empty()) return false;
@@ -88,13 +93,10 @@ void ConfigureProfileOverride(CefRefPtr<CefCommandLine> command_line) {
 #endif
   }
 #if defined(_WIN32)
-  if (_wputenv_s(L"CGWA_PROFILE_ROOT", path.wstring().c_str()) != 0)
-    return false;
+  return _wputenv_s(L"CGWA_PROFILE_ROOT", path.wstring().c_str()) == 0;
 #else
-  if (setenv("CGWA_PROFILE_ROOT", path.c_str(), 1) != 0)
-    return false;
+  return setenv("CGWA_PROFILE_ROOT", path.c_str(), 1) == 0;
 #endif
-  return true;
 }
 
 std::filesystem::path ConfigRoot() {
