@@ -96,8 +96,7 @@ jobs:
           artifacts=[x.get("location",{}).get("uri","")
                      for x in run.get("artifacts",[])]
           coverage=sum("linux_transactional_install.py" in x for x in artifacts)
-          if os.environ.get("EXPECTED_SOURCE")!=
-              "20b533be1cad67ff11c9dcbb90be3304ada54994" and not coverage:
+          if expected!="20b533be1cad67ff11c9dcbb90be3304ada54994" and not coverage:
               raise SystemExit("BROWSER_CODEQL_TRANSACTIONAL_INSTALL_NOT_ANALYZED")
           variant="protected-main" if expected=="20b533be1cad67ff11c9dcbb90be3304ada54994" else "browser-pr16-head"
           print(f"BROWSER_CODEQL_SCOPED_ANALYSIS variant={variant} sha={expected} total={len(results)} path={paths} command={commands} installer_coverage={coverage} extractor_errors={compiler}")
