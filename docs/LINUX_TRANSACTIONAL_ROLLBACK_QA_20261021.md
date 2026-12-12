@@ -12,6 +12,7 @@ The command requires `--source`, `--install-root`, `--version` and
 `--trusted-sandbox`, and does not request sudo. The preapproved root-owned
 SUID sandbox must be exactly mode 4755 and SHA-256-equal to the source payload.
 No `--no-sandbox` or browser extension fallback is provided.
+The installer limits `--install-root` to the owner-local `~/.local/share/chatgpt-cef-v2` namespace (or a repository-pinned isolated test fixture). It rejects unrelated private directories before creating files; it does not authenticate a release publisher.
 
 ## Properties under test
 - Always deploys into a new immutable version directory, verifying the copied

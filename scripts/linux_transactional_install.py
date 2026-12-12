@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shlex
@@ -220,6 +221,21 @@ def owned_version_directory(root: Path, target: str) -> bool:
             digest.startswith(match.group(2)))
 
 
+def validate_install_namespace(real_root: Path, fixture: Path):
+    """Permit owner-local Browser state or the source-pinned isolated QA fixture.
+
+    Refuse unrelated private directories before creating the first file; a
+    caller-selected --install-root must not be allowed to overwrite state in
+    e.g. ~/.ssh or unrelated application data. Publisher authenticity is a
+    separate gate and is not claimed by this check.
+    """
+    owner_data = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True) / ".local" / "share" / "chatgpt-cef-v2"
+    qa_root = fixture.resolve(strict=False)
+    scoped_owner = real_root == owner_data or owner_data in real_root.parents
+    scoped_qa = real_root != qa_root and qa_root in real_root.parents
+    ensure(scoped_owner or scoped_qa, "INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE")
+
+
 def install(args):
     # Bound attacker-controlled version length before regex or filesystem work.
     ensure(isinstance(args.version, str) and 1 <= len(args.version) <= 64 and
@@ -258,6 +274,7 @@ def install(args):
     # redirect a lexical install root to an unintended filesystem location.
     for ancestor in root.parents:
         ensure(not ancestor.is_symlink(), "INSTALL_ROOT_ANCESTOR_SYMLINK_REFUSED")
+    validate_install_namespace(real_root, fixture)
     if not root.exists():
         root.mkdir(mode=0o700, parents=True)
     ensure(root.is_dir() and root.stat().st_uid == os.getuid() and
