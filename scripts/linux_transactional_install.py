@@ -241,6 +241,18 @@ def validate_install_namespace(selected_root: Path, fixture: Path) -> Path:
     return Path(normalized)
 
 
+
+def assert_unredirected_install_root(root: Path) -> None:
+    """Refuse a late symlink/ancestor redirect before any installer mutation.
+
+    This closes the deterministic post-validation alias window. It does not
+    claim continuous path custody during the subsequent transaction.
+    """
+    ensure(not root.is_symlink() and
+           os.path.realpath(os.fspath(root)) == os.fspath(root),
+           "INSTALL_ROOT_REDIRECTED_AFTER_PREFLIGHT")
+
+
 def install(args):
     # Bound attacker-controlled version length before regex or filesystem work.
     ensure(isinstance(args.version, str) and 1 <= len(args.version) <= 64 and
@@ -270,6 +282,9 @@ def install(args):
     # Subsequent filesystem reads/writes MUST use the returned canonical
     # allowlisted path, never the original caller-selected lexical spelling.
     root = validate_install_namespace(real_root, fixture)
+    # The original lexical candidate can change after namespace validation.
+    # Refuse a redirect before even reading caller-supplied source/helper paths.
+    assert_unredirected_install_root(root)
 
     source = Path(args.source).resolve(strict=True)
     helper = Path(args.trusted_sandbox).resolve(strict=True)
@@ -288,13 +303,27 @@ def install(args):
     hs = helper.stat()
     ensure(hs.st_uid == 0 and stat.S_IMODE(hs.st_mode) == 0o4755 and
            stat.S_ISREG(hs.st_mode), "SANDBOX_TRUST_ROOT_MISSING")
+    # Re-check after payload provenance validation, immediately before write.
+    assert_unredirected_install_root(root)
     if not root.exists():
         root.mkdir(mode=0o700, parents=True)
-    ensure(root.is_dir() and root.stat().st_uid == os.getuid() and
-           not(root.stat().st_mode & 0o022), "UNSAFE_INSTALL_ROOT")
-    lock_path = root / ".swap.lock"
-    ensure(not lock_path.is_symlink(), "LOCK_SYMLINK_REFUSED")
-    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    assert_unredirected_install_root(root)
+    # Use an O_NOFOLLOW directory handle to open the transactional lock in the
+    # *same directory inode*, not a newly resolved attacker-chosen pathname.
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        actual = os.fstat(root_fd)
+        named = root.stat(follow_symlinks=False)
+        ensure(stat.S_ISDIR(actual.st_mode) and
+               (actual.st_dev, actual.st_ino) == (named.st_dev, named.st_ino) and
+               actual.st_uid == os.getuid() and not(actual.st_mode & 0o022),
+               "UNSAFE_INSTALL_ROOT")
+        lock_path = root / ".swap.lock"
+        ensure(not lock_path.is_symlink(), "LOCK_SYMLINK_REFUSED")
+        lock_fd = os.open(".swap.lock", os.O_CREAT | os.O_RDWR |
+                          os.O_NOFOLLOW, 0o600, dir_fd=root_fd)
+    finally:
+        os.close(root_fd)
     with os.fdopen(lock_fd, "a+b") as lock:
         lock_stat = os.fstat(lock.fileno())
         ensure(stat.S_ISREG(lock_stat.st_mode) and lock_stat.st_uid == os.getuid() and
