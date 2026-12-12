@@ -117,6 +117,12 @@ class AppController {
   void RunFullscreenTabsSelfTest();
   void RunLiveTabCounterSelfTest();
   void BuildHeaderControls();
+  void BuildNavigationControls();
+  void UpdateNavigationControls();
+  void NavigateBack();
+  void NavigateForward();
+  void ReloadOrStop();
+  void NavigateHome();
   void ShowChromeMenu(CefRefPtr<CefButton> anchor);
   void UpdateDraggableRegions();
   void RebuildTabStrip();
@@ -149,6 +155,7 @@ class AppController {
 
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> header_;
+  CefRefPtr<CefPanel> nav_bar_;
   CefRefPtr<CefPanel> tab_strip_;
   CefRefPtr<CefPanel> vertical_tab_strip_;
   CefRefPtr<CefPanel> sidebar_;
@@ -165,6 +172,9 @@ class AppController {
   CefRefPtr<CefOverlayController> companion_overlay_;
   std::vector<CefRefPtr<CefLabelButton>> companion_rows_;
   std::vector<CefRefPtr<CefLabelButton>> header_buttons_;
+  std::vector<CefRefPtr<CefLabelButton>> nav_buttons_;
+  CefRefPtr<CefLabelButton> nav_reload_button_;
+  CefRefPtr<CefLabelButton> nav_site_indicator_;
   CefRefPtr<CefLabelButton> tab_switcher_button_;
   CefRefPtr<CefLabelButton> theme_button_;
   CefRefPtr<CefLabelButton> chrome_more_button_;
@@ -191,6 +201,7 @@ class AppController {
   CefRefPtr<ButtonDelegateImpl> button_delegate_;
   CefRefPtr<BrowserViewDelegateImpl> browser_view_delegate_;
   CefRefPtr<FixedPanelDelegate> header_delegate_;
+  CefRefPtr<FixedPanelDelegate> nav_delegate_;
   CefRefPtr<HeaderSurfaceDelegate> header_surface_delegate_;
   CefRefPtr<TabItemSurfaceDelegate> tab_item_surface_delegate_;
 

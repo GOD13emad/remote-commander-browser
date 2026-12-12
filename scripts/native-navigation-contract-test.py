@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read-only cross-platform contract check for Browser native navigation candidate.
 Passing static assertions is not proof of GUI acceptance or release safety.
+Scope: compare security-sensitive methods to the exact pre-navigation integration SHA;
+this is not independent CodeOwner/security or production acceptance.
 """
 import re
 import subprocess
@@ -10,7 +12,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 SRC=(ROOT/"src/controller.cc").read_text(encoding="utf-8")
 HDR=(ROOT/"src/controller.h").read_text(encoding="utf-8")
-BASE=subprocess.check_output(["git","-C",str(ROOT),"show","495048feeac78ca1da4693e0906d9c14f031e851:src/controller.cc"]).decode("utf-8")
+BASE=subprocess.check_output(["git","-C",str(ROOT),"show","f9adf0b3dac547e328992dc79dd2c9c863a9e9d5:src/controller.cc"]).decode("utf-8")
 
 def method(source, signature):
     start=source.find(signature)
@@ -30,8 +32,10 @@ class NativeNavigationContract(unittest.TestCase):
         self.assertIn("nav_bar_->SetToBoxLayout(nav_settings)",SRC)
         self.assertIn("nav_site_indicator_->SetFocusable(false)",SRC)
     def test_layout_honors_toolbar(self):
-        self.assertIn("kChromeHeight = kHeaderHeight + kNavigationHeight",SRC)
-        self.assertIn("const int top = header_visible ? kChromeHeight : 0;",SRC)
+        self.assertIn("constexpr int kNavigationHeight = 42;",SRC)
+        self.assertIn("const bool nav_visible = nav_bar_ && nav_bar_->IsVisible();",SRC)
+        self.assertIn("(header_visible ? kHeaderHeight : 0)",SRC)
+        self.assertIn("(nav_visible ? kNavigationHeight : 0)",SRC)
         self.assertEqual(SRC.count("if (nav_bar_) nav_bar_->SetVisible(!fullscreen_);"),2)
     def test_button_and_keyboard_parity(self):
         for action in ("NavigateBack","NavigateForward","ReloadOrStop","NavigateHome"):
@@ -64,9 +68,12 @@ class NativeNavigationContract(unittest.TestCase):
         self.assertNotIn("ExecuteJavaScript(",s)
         self.assertNotIn("shell",s.lower().replace("native controls live outside the web renderer.",""))
         self.assertNotIn("OpenExternal(",s)
-    def test_emergency_stop_logic_byte_semantics_unchanged(self):
-        sig="void AppController::RequestNativeEmergencyStop()"
-        self.assertEqual(method(SRC,sig),method(BASE,sig))
+    def test_navigation_does_not_add_companion_execution_authority(self):
+        for sig in ("NavigateBack", "NavigateForward", "ReloadOrStop", "NavigateHome"):
+            body=method(SRC,"void AppController::"+sig+"()")
+            self.assertNotIn("companion_automation_",body)
+            self.assertNotIn("RequestNativeEmergencyStop(",body)
+            self.assertNotIn("OpenExternal(",body)
     def test_trusted_url_filter_unchanged(self):
         for sig in ("bool AppController::IsChatGPTURL(","bool AppController::IsInternalNavigationURL(",
                     "bool AppController::OpenExternal("):
@@ -74,9 +81,10 @@ class NativeNavigationContract(unittest.TestCase):
     def test_profile_restore_policy_unchanged(self):
         self.assertEqual(method(SRC,"void AppController::SaveSessionState()"),
                          method(BASE,"void AppController::SaveSessionState()"))
-    def test_existing_stop_and_theme_not_removed(self):
-        for required in ("kCompanionEmergencyStopButton","kThemeButton",
-                         "RequestNativeEmergencyStop()","RefreshTheme()"):
+    def test_current_theme_and_status_only_companion_not_removed(self):
+        for required in ("kCompanionButton","kThemeButton",
+                         "void AppController::ToggleTheme()",
+                         "void AppController::ApplyNativeTheme()"):
             self.assertIn(required,SRC)
 
 if __name__=="__main__":

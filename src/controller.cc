@@ -70,6 +70,12 @@ constexpr int kSidebarNewTabButton = 33;
 constexpr int kSidebarOrientationButton = 34;
 constexpr int kSidebarCompanionButton = 35;
 constexpr int kChromeMoreButton = 36;
+// Native, user-initiated navigation; does not add a web-to-native bridge.
+constexpr int kNavBackButton = 40;
+constexpr int kNavForwardButton = 41;
+constexpr int kNavReloadButton = 42;
+constexpr int kNavHomeButton = 43;
+constexpr int kNavSiteButton = 44;
 constexpr int kMenuTheme = 4101;
 constexpr int kMenuOrientation = 4102;
 constexpr int kMenuMoveLeft = 4103;
@@ -121,6 +127,7 @@ constexpr std::array<std::uint32_t, 15> kChromeAccentDark{{
 
 
 constexpr int kHeaderHeight = 52;
+constexpr int kNavigationHeight = 42;
 constexpr int kBrandWidth = 108;
 
 constexpr int kAccelNewTab = 100;
@@ -134,6 +141,12 @@ constexpr int kAccelMoveTabRight = 107;
 constexpr int kAccelTab1 = 111;
 constexpr int kAccelOrientation = 119;
 constexpr int kAccelExitFullscreen = 120;
+// Do not collide with tab move IDs 106/107 or tab shortcuts 111..118.
+constexpr int kAccelBack = 121;
+constexpr int kAccelForward = 122;
+constexpr int kAccelReload = 123;
+constexpr int kAccelReloadF5 = 124;
+constexpr int kAccelHome = 125;
 
 constexpr int kVKeyTab = 0x09;
 constexpr int kVKey1 = 0x31;
@@ -145,6 +158,11 @@ constexpr int kVKeyF11 = 0x7A;
 constexpr int kVKeyEscape = 0x1B;
 constexpr int kVKeyPageUp = 0x21;
 constexpr int kVKeyPageDown = 0x22;
+constexpr int kVKeyLeft = 0x25;
+constexpr int kVKeyRight = 0x27;
+constexpr int kVKeyR = 0x52;
+constexpr int kVKeyF5 = 0x74;
+constexpr int kVKeyHome = 0x24;
 
 // R98 user-selected private browser theme, updated only on the CEF UI thread.
 rc_ui::ThemeMode g_ui_theme = rc_ui::ThemeMode::Dark;
@@ -527,6 +545,8 @@ class AppController::ButtonDelegateImpl : public CefButtonDelegate {
     const int id = view->GetID();
     // Preserve recognizable ChatGPT identity down to 650 DIP, not an empty
     // leading header. The icon-only brand is 44 DIP and costs no extra View.
+    if (id == kNavSiteButton) return CefSize(220, 30);
+    if (id >= kNavBackButton && id <= kNavHomeButton) return CefSize(44, 30);
     if (id == kBrandButton)
       return CefSize(owner_ && owner_->narrow_toolbar_cached_ ? 44 : kBrandWidth, 36);
     if (id == kCompanionButton)
@@ -642,6 +662,7 @@ AppController::AppController() {
   button_delegate_ = new ButtonDelegateImpl(this);
   browser_view_delegate_ = new BrowserViewDelegateImpl(this);
   header_delegate_ = new FixedPanelDelegate(1240, kHeaderHeight);
+  nav_delegate_ = new FixedPanelDelegate(1240, kNavigationHeight);
   header_surface_delegate_ = new HeaderSurfaceDelegate();
   tab_item_surface_delegate_ = new TabItemSurfaceDelegate();
   g_ui_theme = ReadThemePreference();
@@ -938,6 +959,7 @@ void AppController::OnWindowFullscreenTransition(bool is_completed) {
   if (!is_completed || !window_) return;
   fullscreen_ = window_->IsFullscreen();
   if (header_) header_->SetVisible(!fullscreen_ || !vertical_tabs_);
+  if (nav_bar_) nav_bar_->SetVisible(!fullscreen_);
   RebuildTabStrip();
   window_->Layout();
   LayoutTabOverlays();
@@ -983,6 +1005,16 @@ void AppController::BuildWindowUI() {
   tabs_layout.cross_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
   tabs_layout.default_flex = 0;
   tab_layout_ = tab_strip_->SetToBoxLayout(tabs_layout);
+
+  nav_bar_ = CefPanel::CreatePanel(nav_delegate_);
+  nav_bar_->SetBackgroundColor(NativeHeaderColor());
+  CefBoxLayoutSettings nav_settings;
+  nav_settings.horizontal = true;
+  nav_settings.between_child_spacing = 6;
+  nav_settings.inside_border_horizontal_spacing = 12;
+  nav_settings.inside_border_vertical_spacing = 5;
+  nav_settings.cross_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
+  nav_layout_ = nav_bar_->SetToBoxLayout(nav_settings);
 
   // Native sidebar stays outside the web BrowserView overlays. It never
   // injects into ChatGPT content or touches the shared request context.
@@ -1066,9 +1098,11 @@ void AppController::BuildWindowUI() {
   content_->SetBackgroundColor(UiPalette().content);
 
   window_->AddChildView(header_);
+  window_->AddChildView(nav_bar_);
   window_->AddChildView(content_);
   window_layout_->SetFlexForView(content_, 1);
   BuildHeaderControls();
+  BuildNavigationControls();
   sidebar_overlay_ = window_->AddOverlayView(
       sidebar_, CEF_DOCKING_MODE_CUSTOM, true);
   if (sidebar_overlay_ && sidebar_overlay_->IsValid())
@@ -1095,6 +1129,11 @@ void AppController::BuildWindowUI() {
   window_->SetAccelerator(kAccelExitFullscreen, kVKeyEscape, false, false, false, true);
   window_->SetAccelerator(kAccelCompanion, kVKeyC, true, true, false, true);
   window_->SetAccelerator(kAccelOrientation, kVKeyE, true, true, false, true);
+  window_->SetAccelerator(kAccelBack, kVKeyLeft, false, false, true, true);
+  window_->SetAccelerator(kAccelForward, kVKeyRight, false, false, true, true);
+  window_->SetAccelerator(kAccelReload, kVKeyR, false, true, false, true);
+  window_->SetAccelerator(kAccelReloadF5, kVKeyF5, false, false, false, true);
+  window_->SetAccelerator(kAccelHome, kVKeyHome, false, false, true, true);
   for (int i = 0; i < 8; ++i)
     window_->SetAccelerator(kAccelTab1 + i, kVKey1 + i, false, true, false, true);
 }
@@ -1245,6 +1284,104 @@ void AppController::BuildHeaderControls() {
   }
 }
 
+
+void AppController::BuildNavigationControls() {
+  // Native controls live outside the web renderer. Do not inject a URL field
+  // or expose the Commander monitoring/GUI authority to any webpage.
+  auto make = [&](int id, const std::string& symbol, const char* label,
+                  const char* tip) {
+    auto button = CefLabelButton::CreateLabelButton(button_delegate_, symbol);
+    button->SetID(id);
+    button->SetFontList(kUIFont);
+    button->SetBackgroundColor(UiPalette().button);
+    button->SetEnabledTextColors(UiPalette().text);
+    button->SetTooltipText(tip);
+    button->SetAccessibleName(label);
+    button->SetInkDropEnabled(false);
+    nav_bar_->AddChildView(button);
+    nav_buttons_.push_back(button);
+    return button;
+  };
+  make(kNavBackButton, "←", "Back", "Back (Alt+Left)");
+  make(kNavForwardButton, "→", "Forward", "Forward (Alt+Right)");
+  nav_reload_button_ = make(kNavReloadButton, "↻", "Reload", "Reload (Ctrl+R or F5)");
+  make(kNavHomeButton, "⌂", "ChatGPT home", "ChatGPT home (Alt+Home)");
+  nav_site_indicator_ = make(kNavSiteButton, "Site identity unavailable",
+                             "Native read-only site identity", "Only trusted ChatGPT or OpenAI sign-in hosts are internal");
+  nav_site_indicator_->SetFocusable(false);
+  nav_site_indicator_->SetBackgroundColor(UiPalette().softAccent);
+  nav_site_indicator_->SetEnabledTextColors(UiPalette().activeText);
+  nav_layout_->SetFlexForView(nav_site_indicator_, 1);
+  UpdateNavigationControls();
+}
+
+void AppController::UpdateNavigationControls() {
+  CEF_REQUIRE_UI_THREAD();
+  auto* tab = FindTabById(active_tab_id_);
+  auto browser = tab && tab->view ? tab->view->GetBrowser() : nullptr;
+  const bool ready = !closing_ && browser;
+  for (const auto& button : nav_buttons_) {
+    if (!button) continue;
+    const int id = button->GetID();
+    if (id == kNavBackButton) button->SetEnabled(ready && browser->CanGoBack());
+    else if (id == kNavForwardButton) button->SetEnabled(ready && browser->CanGoForward());
+    else if (id == kNavReloadButton || id == kNavHomeButton) button->SetEnabled(ready);
+  }
+  if (nav_reload_button_) {
+    const bool loading = tab && tab->loading;
+    nav_reload_button_->SetText(loading ? "×" : "↻");
+    nav_reload_button_->SetAccessibleName(loading ? "Stop loading" : "Reload current page");
+    nav_reload_button_->SetTooltipText(loading ? "Stop loading this page" : "Reload (Ctrl+R or F5)");
+  }
+  if (nav_site_indicator_) {
+    std::string label = "Site: unavailable";
+    std::string detail = "No active page. Browser site identity is native and read-only.";
+    if (browser && browser->GetMainFrame()) {
+      const std::string url = browser->GetMainFrame()->GetURL().ToString();
+      if (IsChatGPTURL(url)) {
+        label = "● ChatGPT  /  chatgpt.com";
+        detail = "Verified exact https://chatgpt.com host. External links open in your default browser.";
+      } else if (IsHttpsHost(url, "auth.openai.com")) {
+        label = "● OpenAI sign-in  /  auth.openai.com";
+        detail = "Verified exact https://auth.openai.com host. No sign-in state is modified by the toolbar.";
+      } else {
+        label = "Site: unverified";
+        detail = "This location is outside the explicitly trusted ChatGPT/OpenAI origins.";
+      }
+    }
+    nav_site_indicator_->SetText(label);
+    nav_site_indicator_->SetTooltipText(detail);
+    nav_site_indicator_->SetAccessibleName(label + ". " + detail);
+  }
+}
+
+void AppController::NavigateBack() {
+  CEF_REQUIRE_UI_THREAD();
+  auto* tab = FindTabById(active_tab_id_);
+  auto browser = tab && tab->view ? tab->view->GetBrowser() : nullptr;
+  if (browser && browser->CanGoBack()) browser->GoBack();
+}
+void AppController::NavigateForward() {
+  CEF_REQUIRE_UI_THREAD();
+  auto* tab = FindTabById(active_tab_id_);
+  auto browser = tab && tab->view ? tab->view->GetBrowser() : nullptr;
+  if (browser && browser->CanGoForward()) browser->GoForward();
+}
+void AppController::ReloadOrStop() {
+  CEF_REQUIRE_UI_THREAD();
+  auto* tab = FindTabById(active_tab_id_);
+  auto browser = tab && tab->view ? tab->view->GetBrowser() : nullptr;
+  if (!browser) return;
+  if (tab->loading) browser->StopLoad();
+  else browser->Reload();
+}
+void AppController::NavigateHome() {
+  CEF_REQUIRE_UI_THREAD();
+  auto* tab = FindTabById(active_tab_id_);
+  auto browser = tab && tab->view ? tab->view->GetBrowser() : nullptr;
+  auto frame = browser ? browser->GetMainFrame() : nullptr;
+  if (frame) frame->LoadURL("https://chatgpt.com/");
+}
 
 void AppController::UpdateDraggableRegions() {
   CEF_REQUIRE_UI_THREAD();
@@ -1539,6 +1676,7 @@ void AppController::SetActiveTabInternal(int tab_id) {
   }
   if (target->view) target->view->RequestFocus();
   SaveSessionState();
+  UpdateNavigationControls();
   UpdateCompanionPanel();
 }
 
@@ -1680,7 +1818,9 @@ void AppController::LayoutTabOverlays() {
   if (!window_ || window_->IsClosed()) return;
   const CefRect client_bounds = window_->GetClientAreaBoundsInScreen();
   const bool header_visible = header_ && header_->IsVisible();
-  const int top = header_visible ? kHeaderHeight : 0;
+  const bool nav_visible = nav_bar_ && nav_bar_->IsVisible();
+  const int top = (header_visible ? kHeaderHeight : 0) +
+                  (nav_visible ? kNavigationHeight : 0);
   const int width = std::max(1, client_bounds.width);
   const int height = std::max(1, client_bounds.height - top);
   const bool show_sidebar = VerticalTabsVisible();
@@ -1983,6 +2123,7 @@ void AppController::ApplyNativeTheme() {
   if (!window_ || window_->IsClosed()) return;
   window_->SetBackgroundColor(UiPalette().header);
   if (header_) header_->SetBackgroundColor(NativeHeaderColor());
+  if (nav_bar_) nav_bar_->SetBackgroundColor(NativeHeaderColor());
   if (tab_strip_) tab_strip_->SetBackgroundColor(UiPalette().header);
   if (vertical_tab_strip_)
     vertical_tab_strip_->SetBackgroundColor(UiSidebarPalette().background);
@@ -2021,6 +2162,8 @@ void AppController::ApplyNativeTheme() {
              : "Switch browser theme (Light selected)");
   }
   for (const auto& button : header_buttons_)
+    if (button) OnButtonStateChanged(button);
+  for (const auto& button : nav_buttons_)
     if (button) OnButtonStateChanged(button);
   if (g_native_colors_preview) {
     for (const auto& button : {sidebar_toggle_button_,sidebar_new_tab_button_,
@@ -2173,6 +2316,7 @@ void AppController::ToggleFullscreen() {
   fullscreen_ = !window_->IsFullscreen();
   if (fullscreen_) fullscreen_sidebar_expanded_ = false;
   if (header_) header_->SetVisible(!fullscreen_ || !vertical_tabs_);
+  if (nav_bar_) nav_bar_->SetVisible(!fullscreen_);
   window_->SetFullscreen(fullscreen_);
   RebuildTabStrip();
   window_->Layout();
@@ -2272,6 +2416,10 @@ bool AppController::OnAccelerator(int command_id) {
   }
   if (command_id == kAccelCompanion) { ToggleCompanionPanel(); return true; }
   if (command_id == kAccelOrientation) { ToggleTabsOrientation(); return true; }
+  if (command_id == kAccelBack) { NavigateBack(); return true; }
+  if (command_id == kAccelForward) { NavigateForward(); return true; }
+  if (command_id == kAccelReload || command_id == kAccelReloadF5) { ReloadOrStop(); return true; }
+  if (command_id == kAccelHome) { NavigateHome(); return true; }
   if (command_id >= kAccelTab1 && command_id < kAccelTab1 + 8) {
     const int index = command_id - kAccelTab1;
     if (index < static_cast<int>(tabs_.size())) SetActiveTabInternal(tabs_[index].id);
@@ -2304,7 +2452,13 @@ void AppController::OnButtonStateChanged(CefRefPtr<CefButton> button) {
   cef_color_t bg = hot ? UiPalette().buttonHover : UiPalette().button;
   cef_color_t fg = hot ? UiPalette().text : UiPalette().muted;
 
-  if (id == kSidebarToggleButton || id == kSidebarOrientationButton) {
+  if (id == kNavSiteButton) {
+    bg = UiPalette().softAccent;
+    fg = UiPalette().activeText;
+  } else if (id >= kNavBackButton && id <= kNavHomeButton) {
+    bg = hot ? UiPalette().softAccent : UiPalette().button;
+    fg = UiPalette().text;
+  } else if (id == kSidebarToggleButton || id == kSidebarOrientationButton) {
     bg = hot ? UiSidebarPalette().hover : UiSidebarPalette().background;
     fg = UiSidebarPalette().text;
   } else if (id == kSidebarNewTabButton) {
@@ -2475,6 +2629,11 @@ void AppController::OnButtonPressed(CefRefPtr<CefButton> button) {
       NewTab(rc_home::kUrl);
     return;
   }
+  if (id == kNavBackButton) { NavigateBack(); return; }
+  if (id == kNavForwardButton) { NavigateForward(); return; }
+  if (id == kNavReloadButton) { ReloadOrStop(); return; }
+  if (id == kNavHomeButton) { NavigateHome(); return; }
+  if (id == kNavSiteButton) return;
   if (id == kNewTabButton) { NewTab(); return; }
   if (id == kTabSwitcherButton) { CycleTab(1); return; }
   if (id == kMoveTabLeftButton) { MoveActiveTab(-1); return; }
@@ -2942,6 +3101,7 @@ void AppController::OnBrowserCreated(CefRefPtr<CefBrowser> browser) {
     }
   }
   if (tab) tab->browser_id = browser->GetIdentifier();
+  if (tab && tab->id == active_tab_id_) UpdateNavigationControls();
 }
 
 bool AppController::OnBrowserDoClose(CefRefPtr<CefBrowser> browser) {
@@ -3015,7 +3175,10 @@ void AppController::OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
   }
   UpdateTabButton(*tab);
   if (!is_loading) SaveSessionState();
-  if (tab->id == active_tab_id_) UpdateCompanionPanel();
+  if (tab->id == active_tab_id_) {
+    UpdateNavigationControls();
+    UpdateCompanionPanel();
+  }
 }
 
 bool AppController::IsChatGPTURL(const std::string& url) const {
@@ -3069,6 +3232,10 @@ void AppController::OnWindowDestroyed() {
   tabs_.clear();
   window_ = nullptr;
   header_ = nullptr;
+  nav_bar_ = nullptr;
+  nav_site_indicator_ = nullptr;
+  nav_reload_button_ = nullptr;
+  nav_buttons_.clear();
   tab_strip_ = nullptr;
   vertical_tab_strip_ = nullptr;
   sidebar_ = nullptr;
@@ -3089,6 +3256,7 @@ void AppController::OnWindowDestroyed() {
   companion_tick_scheduled_ = false;
   window_layout_ = nullptr;
   header_layout_ = nullptr;
+  nav_layout_ = nullptr;
   tab_layout_ = nullptr;
   // CefImage wrappers must be released while CEF's UI thread is still active.
   // Otherwise the BrowserApp owner may destruct after CefShutdown().
