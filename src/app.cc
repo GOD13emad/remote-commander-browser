@@ -14,12 +14,13 @@ void BrowserApp::OnBeforeCommandLineProcessing(
     const CefString& process_type,
     CefRefPtr<CefCommandLine> command_line) {
   if (process_type.empty()) {
-#if !defined(_WIN32)
-    // Stay on X11 for the qualified Linux desktop path.
+#if defined(__linux__)
+    // Stay on X11 to match the qualified Linux desktop baseline. Do not
+    // disable the Chromium sandbox.
     command_line->AppendSwitchWithValue("ozone-platform", "x11");
-#endif
     command_line->AppendSwitch("enable-gpu-rasterization");
     command_line->AppendSwitch("enable-zero-copy");
+#endif
   }
 }
 

@@ -41,6 +41,16 @@ int wmain(int argc, wchar_t** argv) {
   Check(!root.empty(), "root_utf8");
 
   std::string error;
+  if (argc == 3) {
+    Check(std::wstring(argv[2]) == L"--expect-binding-reject", "reject_mode_arg");
+    const std::string rejected = companion::winprivate::ReadPrivateFile(
+        root, "commander-binding.json", 65536, error);
+    Check(rejected.empty() && error == "FILE_UNSAFE_OR_OVERSIZE",
+          "broad_acl_binding_rejected");
+    std::cout << "WINDOWS_PRIVATE_GUARD_REJECT_PASS\n";
+    return 0;
+  }
+
   const std::string binding = companion::winprivate::ReadPrivateFile(
       root, "commander-binding.json", 65536, error);
   Check(error.empty() && binding == "{\"binding\":true}\n", "private_file_read");

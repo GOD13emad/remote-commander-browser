@@ -1,14 +1,22 @@
-# ChatGPT CEF V2 for Linux
+# Remote Commander Browser
 
-A hardened, native-shell Linux client for ChatGPT built with Chromium Embedded Framework (CEF), with native multi-tab controls, Persian/Arabic RTL support, voice/media permissions scoped to ChatGPT, session restore, and a modern minimal UI.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GOD13emad/GOD13emad/main/assets/projects/RemoteCommanderBrowser-hero-20261030.png" alt="Remote Commander Browser — approved conceptual illustration of the desktop browser shell, not an application screenshot" width="720">
+</p>
+
+A hardened, cross-platform native browser shell for Remote Commander workflows, built with Chromium Embedded Framework (CEF), with native multi-tab controls, Persian/Arabic RTL support, voice/media permissions scoped to ChatGPT, session restore, and a modern minimal UI.
 
 > **Unofficial project.** This software is not affiliated with or endorsed by OpenAI. It loads `https://chatgpt.com/` and uses the normal ChatGPT sign-in flow.
 
 ## Release status
 
-**v0.8.0-rc.1 — Read-only companion preview / NOT STABLE**
+**Published Stable v0.8.1 — live local Commander monitoring, cross-platform.** Current development `main` includes post-release work and is not itself a published update.
 
-The current release baseline has passed a clean-from-scratch build with strict warnings-as-errors, static analysis, isolated runtime tab-lifecycle self-test, staged shutdown verification, dependency checks, secret/privacy scanning, RTL/LTR acceptance, upload/clipboard/voice acceptance, and single-instance validation.
+Canonical source: [TandemVector-Labs/remote-commander-browser](https://github.com/TandemVector-Labs/remote-commander-browser). Previous Usefull-Skills paths are redirects; update new clone/setup instructions to use the canonical path.
+
+v0.8.1 keeps Browser-origin command authority disabled, but adds a native live monitor panel fed by an owner-private local snapshot written by Remote Commander Core. The panel reports Core identity, GUI-control readiness, background-browser readiness, durable workflow count, Agent Extension count, and active operation/lock counts on both Windows and Linux. Existing chat/project binding evidence remains an independent fail-closed read-only layer.
+
+The release baseline is qualified with strict warnings-as-errors, CEF-free positive/negative contract tests, isolated runtime lifecycle self-test, dependency checks, secret/privacy scanning, sandbox integrity, session/profile preservation, RTL/LTR acceptance, upload/clipboard/voice acceptance, and single-instance validation.
 
 ## Highlights
 

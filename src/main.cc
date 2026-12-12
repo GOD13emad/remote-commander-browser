@@ -1,12 +1,12 @@
 #if defined(_WIN32)
 #include <windows.h>
-#include "include/cef_sandbox_win.h"
-#include "include/cef_version_info.h"
+#include <cstdlib>
 #else
 #include <X11/Xlib.h>
+#include <csignal>
+#include <cstdlib>
 #endif
 
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -16,40 +16,53 @@
 #include "include/base/cef_logging.h"
 #include "include/cef_app.h"
 #include "include/cef_command_line.h"
+#if defined(_WIN32) && defined(CEF_USE_SANDBOX)
+#include "include/cef_sandbox_win.h"
+#endif
 
 namespace {
 
-void SetEnv(const char* name, const std::string& value) {
-#if defined(_WIN32)
-  _putenv_s(name, value.c_str());
-#else
-  setenv(name, value.c_str(), 1);
-#endif
+bool IsSubprocess(CefRefPtr<CefCommandLine> command_line) {
+  return command_line && command_line->HasSwitch("type");
 }
 
 void ConfigureProfileOverride(CefRefPtr<CefCommandLine> command_line) {
-  if (!command_line || !command_line->HasSwitch("cgwa-profile-dir")) return;
-  const std::string raw = command_line->GetSwitchValue("cgwa-profile-dir").ToString();
+  if (!command_line || !command_line->HasSwitch("cgwa-profile-dir"))
+    return;
+  const CefString raw = command_line->GetSwitchValue("cgwa-profile-dir");
   if (raw.empty()) return;
-  std::filesystem::path path(raw);
+#if defined(_WIN32)
+  std::filesystem::path path(raw.ToWString());
+#else
+  std::filesystem::path path = std::filesystem::u8path(raw.ToString());
+#endif
   if (!path.is_absolute()) path = std::filesystem::absolute(path);
-  SetEnv("CGWA_PROFILE_ROOT", path.lexically_normal().string());
+  path = path.lexically_normal();
+#if defined(_WIN32)
+  _wputenv_s(L"CGWA_PROFILE_ROOT", path.wstring().c_str());
+#else
+  setenv("CGWA_PROFILE_ROOT", path.c_str(), 1);
+#endif
 }
 
-std::string ConfigRoot() {
+std::filesystem::path ConfigRoot() {
+#if defined(_WIN32)
+  if (const wchar_t* override_root = _wgetenv(L"CGWA_PROFILE_ROOT");
+      override_root && *override_root)
+    return std::filesystem::path(override_root);
+  const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
+  if (!local || !*local) local = _wgetenv(L"TEMP");
+  std::filesystem::path base =
+      local && *local ? std::filesystem::path(local)
+                      : std::filesystem::temp_directory_path();
+  return base / L"chatgpt-cef-v2";
+#else
   if (const char* override_root = std::getenv("CGWA_PROFILE_ROOT");
       override_root && *override_root)
-    return override_root;
-#if defined(_WIN32)
-  if (const char* local = std::getenv("LOCALAPPDATA"); local && *local)
-    return (std::filesystem::path(local) / "chatgpt-cef-v2").string();
-  if (const char* profile = std::getenv("USERPROFILE"); profile && *profile)
-    return (std::filesystem::path(profile) / "AppData" / "Local" / "chatgpt-cef-v2").string();
-  return (std::filesystem::temp_directory_path() / "chatgpt-cef-v2").string();
-#else
+    return std::filesystem::u8path(override_root);
   const char* home = std::getenv("HOME");
-  std::string base = home ? home : "/tmp";
-  return base + "/.config/chatgpt-cef-v2";
+  return std::filesystem::u8path(home ? home : "/tmp") /
+         ".config/chatgpt-cef-v2";
 #endif
 }
 
@@ -60,22 +73,21 @@ int XErrorHandlerImpl(Display* display, XErrorEvent* event) {
                << " minor=" << static_cast<int>(event->minor_code);
   return 0;
 }
-int XIOErrorHandlerImpl(Display* display) { return 0; }
+
+int XIOErrorHandlerImpl(Display* display) {
+  return 0;
+}
 #endif
 
-int RunMain(const CefMainArgs& main_args, void* sandbox_info) {
-  auto command_line = CefCommandLine::CreateCommandLine();
-#if defined(_WIN32)
-  command_line->InitFromString(::GetCommandLineW());
-#else
-  command_line->InitFromArgv(main_args.argc, main_args.argv);
+// A Linux CEF child may rotate the stack canary during fork. The entire
+// call path to CefExecuteProcess must avoid retaining the old stack guard.
+// See upstream CEF #3912. Keep Windows builds unchanged.
+#if defined(__linux__)
+NO_STACK_PROTECTOR
 #endif
-  ConfigureProfileOverride(command_line);
-
-  CefRefPtr<CefApp> app;
-  if (!command_line->HasSwitch("type"))
-    app = new BrowserApp();
-
+int RunBrowser(const CefMainArgs& main_args,
+               CefRefPtr<CefApp> app,
+               void* sandbox_info) {
   const int exit_code = CefExecuteProcess(main_args, app, sandbox_info);
   if (exit_code >= 0)
     return exit_code;
@@ -85,8 +97,8 @@ int RunMain(const CefMainArgs& main_args, void* sandbox_info) {
   XSetIOErrorHandler(XIOErrorHandlerImpl);
 #endif
 
-  const std::string root = ConfigRoot();
-  const std::string cache = (std::filesystem::path(root) / "cache").string();
+  const std::filesystem::path root = ConfigRoot();
+  const std::filesystem::path cache = root / "cache";
   std::error_code ec;
   std::filesystem::create_directories(cache, ec);
   if (ec) {
@@ -95,16 +107,20 @@ int RunMain(const CefMainArgs& main_args, void* sandbox_info) {
   }
 
   CefSettings settings;
-  CefString(&settings.root_cache_path) = root;
-  CefString(&settings.cache_path) = cache;
+#if defined(_WIN32)
+  CefString(&settings.root_cache_path) = root.wstring();
+  CefString(&settings.cache_path) = cache.wstring();
+#else
+  CefString(&settings.root_cache_path) = root.string();
+  CefString(&settings.cache_path) = cache.string();
+#endif
   settings.persist_session_cookies = 1;
   settings.log_severity = LOGSEVERITY_WARNING;
   settings.background_color = CefColorSetARGB(255, 0, 0, 0);
-  if (!sandbox_info)
-    settings.no_sandbox = 1;
 
+  // False can indicate single-instance early exit after relaunch forwarding.
   if (!CefInitialize(main_args, settings, app, sandbox_info))
-    return CefGetExitCode();
+    return 0;
 
   CefRunMessageLoop();
   CefShutdown();
@@ -114,32 +130,37 @@ int RunMain(const CefMainArgs& main_args, void* sandbox_info) {
 }  // namespace
 
 #if defined(_WIN32)
-#if defined(CEF_USE_BOOTSTRAP)
-CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE hInstance,
-                                    LPWSTR lpCmdLine,
-                                    int nCmdShow,
-                                    void* sandbox_info,
-                                    cef_version_info_t* /*version_info*/) {
-  return RunMain(CefMainArgs(hInstance), sandbox_info);
-}
-#else
-int APIENTRY wWinMain(HINSTANCE hInstance,
-                      HINSTANCE hPrevInstance,
-                      LPWSTR lpCmdLine,
-                      int nCmdShow) {
-  UNREFERENCED_PARAMETER(hPrevInstance);
-  UNREFERENCED_PARAMETER(lpCmdLine);
-  UNREFERENCED_PARAMETER(nCmdShow);
+NO_STACK_PROTECTOR int APIENTRY wWinMain(HINSTANCE hInstance,
+                                         HINSTANCE hPrevInstance,
+                                         LPTSTR lpCmdLine,
+                                         int nCmdShow) {
+  CefMainArgs main_args(hInstance);
+  auto command_line = CefCommandLine::CreateCommandLine();
+  command_line->InitFromString(::GetCommandLineW());
+  ConfigureProfileOverride(command_line);
+
+  CefRefPtr<CefApp> app;
+  if (!IsSubprocess(command_line))
+    app = new BrowserApp();
+
   void* sandbox_info = nullptr;
 #if defined(CEF_USE_SANDBOX)
   CefScopedSandboxInfo scoped_sandbox;
   sandbox_info = scoped_sandbox.sandbox_info();
 #endif
-  return RunMain(CefMainArgs(hInstance), sandbox_info);
+  return RunBrowser(main_args, app, sandbox_info);
 }
-#endif
 #else
 NO_STACK_PROTECTOR int main(int argc, char* argv[]) {
-  return RunMain(CefMainArgs(argc, argv), nullptr);
+  auto command_line = CefCommandLine::CreateCommandLine();
+  command_line->InitFromArgv(argc, argv);
+  ConfigureProfileOverride(command_line);
+
+  CefMainArgs main_args(argc, argv);
+  CefRefPtr<CefApp> app;
+  if (!IsSubprocess(command_line))
+    app = new BrowserApp();
+
+  return RunBrowser(main_args, app, nullptr);
 }
 #endif

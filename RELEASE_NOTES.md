@@ -1,45 +1,26 @@
-# v0.7.1 Release Notes
+# Remote Commander Browser v0.8.1
 
-## Release Hardening
+## Live Commander monitor
 
-v0.7.1 is the first publication-ready baseline of the native CEF client.
+v0.8.1 adds the missing local Browser-to-Commander monitoring path. Remote Commander Core publishes a short-lived owner-private monitor snapshot; the native CEF panel reads it without network calls, shell execution, credentials, cookies, or Browser-origin command authority.
 
-### User-facing capabilities
+The monitor displays:
+- exact local Core version/device/profile/port;
+- GUI backend availability and screenshot/mouse/keyboard/focus capabilities;
+- Commander-owned background-browser readiness;
+- durable workflow count/engine state;
+- installed Agent Extension count/ids;
+- active operation and lock counts;
+- a bounded freshness TTL so stale Core state becomes DISCONNECTED instead of being shown as current.
 
-- native frameless Linux shell
-- native multi-tab workflow with keyboard shortcuts
-- Persian/Arabic RTL and English/code/math LTR behavior
-- Vazirmatn-first Persian typography
-- login/session persistence through Chromium's normal profile
-- image/file upload
-- copy/paste
-- microphone/dictation and ChatGPT Voice
-- windowed, maximized and fullscreen modes
-- internal ChatGPT routing and external system-browser routing
-- single-instance application behavior
+The existing chat/project binding panel remains separately fail-closed and read-only. A system tool catalog is not treated as proof of current-chat exposure.
 
-### Release engineering
+Security properties retained:
+- no sandbox bypass;
+- no saved-password extraction;
+- no user-profile reset or hidden sign-in;
+- no browser JavaScript bridge to Commander;
+- private-file guards reject links, unsafe permissions and invalid schemas;
+- monitor schema rejects command/action fields.
 
-The final release candidate was rebuilt from an empty build directory using:
-
-```text
--O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror
-```
-
-Project source was also checked with `cppcheck` using warning/style/performance/portability checks.
-
-### Debugging findings resolved before publication
-
-- Fixed a native content-overlay geometry mismatch: the visual header had been reduced to 38 px while overlay layout still retained a legacy 42 px offset.
-- Replaced duplicated active-tab styling with one canonical `UpdateTabButton()` path.
-- Removed a shadowing local variable identified by static analysis.
-- Standardized tab lookup using `std::find_if`.
-
-### Pinned browser engine
-
-- CEF `154.0.32+g682c378+chromium-154.0.8037.58`
-- CEF archive SHA-256: `9b6a82e04506d5e1af560e031e718c89af5f96760413fd16380358784545d153`
-
-### Security
-
-The release keeps Chromium's Linux sandbox enabled. Media permission policy is scoped to the exact trusted ChatGPT origin; no browser cookies, credentials or user profile data are included in the repository or release source archive.
+The release carries forward the stable v0.8.0 CEF 154 line and its session-preserving installer model.

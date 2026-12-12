@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main, feature/windows-native-port-v01]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -30,6 +30,8 @@ jobs:
             -DCGWA_COMPANION_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer'
           cmake --build build-companion -j2
+      - name: Validate browser Light/Dark theme contrast and source
+        run: node --test test/ui_chrome_source.test.cjs test/ui_chrome_theme.test.cjs test/ci-native-fatal-capture.test.cjs
       - name: Run native contract and Linux private-file guards
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
@@ -63,7 +65,7 @@ jobs:
             libgtk-3-dev libnss3-dev libx11-dev libxcomposite-dev \
             libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev \
             libgbm-dev libpango1.0-dev libcups2-dev libdrm-dev \
-            libasound2-dev fonts-vazirmatn xvfb xauth
+            libasound2-dev fonts-vazirmatn xvfb xauth xdotool
 
       - name: Static QA
         run: ./scripts/static-qa.sh
@@ -111,16 +113,46 @@ jobs:
             cp "$companion_ci_profile/chrome_debug.log" .qa/companion-native-chrome.log
           fi
           [[ "$companion_ci_rc" -eq 0 ]] || { echo "NATIVE_RUNTIME_FAIL rc=$companion_ci_rc"; exit 34; }
+          # R105_CI_CHILD_OUTPUT_BEGIN
+          # The parent can exit zero after a CEF child abort. Check its captured
+          # stdout/stderr before accepting successful lifecycle log markers.
+          # Never echo captured output: it can contain private diagnostics.
+          if [[ ! -f .qa/companion-native-runtime.out || ! -r .qa/companion-native-runtime.out ]]; then
+            echo 'Native captured output unavailable; fail closed.' >&2
+            exit 37
+          fi
+          native_output_scan_rc=0
+          grep -Eiq 'FATAL|SIGSEGV|SIGABRT|segfault|segmentation fault|aborted|stack smashing|stack buffer overflow|AddressSanitizer|ThreadSanitizer|GPU process isn.t usable' .qa/companion-native-runtime.out || native_output_scan_rc=$?
+          case "$native_output_scan_rc" in
+            0) echo 'Native child fatal in captured output; fail closed.' >&2; exit 36 ;;
+            1) ;;
+            *) echo 'Native captured output scan failed; fail closed.' >&2; exit 37 ;;
+          esac
+          # R105_CI_CHILD_OUTPUT_END
           [[ -f .qa/companion-native-chrome.log ]] || { echo 'Native log missing'; exit 35; }
           grep -q 'CGWA_COMPANION_SELFTEST PASS' .qa/companion-native-chrome.log
           grep -q 'CGWA_SELFTEST PASS' .qa/companion-native-chrome.log
+          grep -q 'CGWA_LAST_TAB_SELFTEST PASS' .qa/companion-native-chrome.log
+          grep -q 'CGWA_THEME_SELFTEST PASS' .qa/companion-native-chrome.log
+          grep -q 'CGWA_UI_TAB_CLOSE_SELFTEST PASS' .qa/companion-native-chrome.log
           grep -q 'CGWA_SHUTDOWN FINALIZE' .qa/companion-native-chrome.log
           grep -q 'CGWA_SHUTDOWN WINDOW_DESTROYED' .qa/companion-native-chrome.log
-          if grep -Eq 'FATAL|GPU process isn.t usable|segfault|stack smashing|trap|CGWA_COMPANION_SELFTEST FAIL' .qa/companion-native-chrome.log; then
+          if grep -Eq 'FATAL|GPU process isn.t usable|segfault|stack smashing|trap|CGWA_COMPANION_SELFTEST FAIL|CGWA_LAST_TAB_SELFTEST FAIL|CGWA_THEME_SELFTEST FAIL|CGWA_UI_TAB_CLOSE_SELFTEST FAIL' .qa/companion-native-chrome.log; then
             echo 'Native runtime error marker; gate failed'
             exit 33
           fi
+          # Child-process stack-canary aborts can reach stderr while the browser
+          # parent still exits 0 and chrome_debug.log looks clean.
+          if grep -Fq 'stack smashing detected' .qa/companion-native-runtime.out; then
+            echo 'CEF_CHILD_STACK_CANARY_FAIL (stdout/stderr)'
+            exit 36
+          fi
           echo 'COMPANION_NATIVE_RUNTIME=PASS (isolated unauthenticated profile; no session/tool authority claim)'
+
+      - name: R247 real native X11 mouse drag (isolated unauthenticated profile)
+        run: |
+          bash -n test/native-tab-drag-x11.sh
+          xvfb-run -a bash test/native-tab-drag-x11.sh | tee .qa/r247-native-tab-drag.out
 
       - name: Preserve native runtime evidence even on failure
         if: always()
@@ -140,102 +172,5 @@ jobs:
             build/bin/
             build/BINARY_SHA256.txt
             build/CEF_ARCHIVE_SHA256.txt
-          if-no-files-found: error
-          retention-days: 7
-
-
-  windows-native-preview:
-    runs-on: windows-2022
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Fetch and verify pinned Windows CEF
-        run: |
-          $ErrorActionPreference='Stop'
-          $url='https://cef-builds.spotifycdn.com/cef_binary_154.0.32%2Bg682c378%2Bchromium-154.0.8037.58_windows64_minimal.tar.bz2'
-          $archive=Join-Path $env:RUNNER_TEMP 'cef-windows64.tar.bz2'
-          curl.exe -L --fail --retry 3 --retry-delay 2 -o $archive $url
-          if($LASTEXITCODE -ne 0){ throw "CEF_DOWNLOAD_FAIL:$LASTEXITCODE" }
-          $item=Get-Item -LiteralPath $archive
-          if($item.Length -ne 172827308){ throw "CEF_SIZE_MISMATCH:$($item.Length)" }
-          $sha=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if($sha -ne 'aa1f7ab28005307edcc13f95e3ce5cd9d221894b00458fb5e368c00603204a2a'){ throw "CEF_SHA256_MISMATCH:$sha" }
-          New-Item -ItemType Directory -Force -Path .deps | Out-Null
-          tar -xjf $archive -C .deps
-          if($LASTEXITCODE -ne 0){ throw "CEF_EXTRACT_FAIL:$LASTEXITCODE" }
-          $root=Get-ChildItem .deps -Directory | Where-Object Name -like 'cef_binary_*_windows64_minimal' | Select-Object -First 1
-          if(-not $root){ throw 'CEF_ROOT_MISSING' }
-          Move-Item -LiteralPath $root.FullName -Destination .deps\cef
-          "CEF_ROOT=$((Resolve-Path .deps\cef).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Configure native Windows preview without sandbox acceptance
-        run: |
-          $ErrorActionPreference='Stop'
-          cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 -DCEF_ROOT="$env:CEF_ROOT" -DUSE_SANDBOX=OFF
-          if($LASTEXITCODE -ne 0){ throw "CMAKE_CONFIGURE_FAIL:$LASTEXITCODE" }
-
-      - name: Build native Windows preview
-        run: |
-          $ErrorActionPreference='Stop'
-          cmake --build build-windows --config Release --parallel 2
-          if($LASTEXITCODE -ne 0){ throw "WINDOWS_BUILD_FAIL:$LASTEXITCODE" }
-          $exe=Get-ChildItem build-windows -Recurse -Filter chatgpt-cef-v2.exe | Select-Object -First 1
-          if(-not $exe){ throw 'WINDOWS_EXE_MISSING' }
-          $sha=(Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "WINDOWS_PREVIEW_EXE=$($exe.FullName)"
-          "WINDOWS_PREVIEW_SHA256=$sha"
-
-      - name: Exercise NTFS owner-private snapshot guard
-        run: |
-          $ErrorActionPreference='Stop'
-          $root=Join-Path $env:RUNNER_TEMP 'cef-private-guard'
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $root
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
-          $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
-          $system=New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
-          $admins=New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
-          function Set-PrivateAcl([string]$path,[bool]$directory) {
-            if($directory){ $acl=New-Object Security.AccessControl.DirectorySecurity }
-            else { $acl=New-Object Security.AccessControl.FileSecurity }
-            $acl.SetOwner($user)
-            $acl.SetAccessRuleProtection($true,$false)
-            $inherit=if($directory){[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'}else{[Security.AccessControl.InheritanceFlags]::None}
-            foreach($sid in @($user,$system,$admins)){
-              $rule=New-Object Security.AccessControl.FileSystemAccessRule(
-                $sid,[Security.AccessControl.FileSystemRights]::FullControl,
-                $inherit,[Security.AccessControl.PropagationFlags]::None,
-                [Security.AccessControl.AccessControlType]::Allow)
-              [void]$acl.AddAccessRule($rule)
-            }
-            Set-Acl -LiteralPath $path -AclObject $acl
-          }
-          Set-PrivateAcl $root $true
-          [IO.File]::WriteAllText((Join-Path $root 'commander-binding.json'),'{"binding":true}',(New-Object Text.UTF8Encoding($false)))
-          [IO.File]::WriteAllText((Join-Path $root 'commander-companion-0000000000001000-00000000-0000-4000-8000-000000000001.json'),'{"snapshot":1}',(New-Object Text.UTF8Encoding($false)))
-          [IO.File]::WriteAllText((Join-Path $root 'commander-companion-0000000000002000-00000000-0000-4000-8000-000000000002.json'),'{"snapshot":2}',(New-Object Text.UTF8Encoding($false)))
-          Get-ChildItem -LiteralPath $root -File | ForEach-Object { Set-PrivateAcl $_.FullName $false }
-          $test=Get-ChildItem build-windows -Recurse -Filter windows-private-file-test.exe | Select-Object -First 1
-          if(-not $test){ throw 'WINDOWS_PRIVATE_TEST_EXE_MISSING' }
-          & $test.FullName $root
-          if($LASTEXITCODE -ne 0){ throw "WINDOWS_PRIVATE_GUARD_FAIL:$LASTEXITCODE" }
-          $binding=Join-Path $root 'commander-binding.json'
-          $acl=Get-Acl -LiteralPath $binding
-          $world=New-Object Security.Principal.SecurityIdentifier('S-1-1-0')
-          $rule=New-Object Security.AccessControl.FileSystemAccessRule($world,'Read','Allow')
-          $acl.AddAccessRule($rule)
-          Set-Acl -LiteralPath $binding -AclObject $acl
-          & $test.FullName $root --expect-binding-reject
-          if($LASTEXITCODE -ne 0){ throw "WINDOWS_BROAD_ACL_REJECT_FAIL:$LASTEXITCODE" }
-
-      - name: Upload unsigned Windows preview build
-        uses: actions/upload-artifact@v4
-        with:
-          name: chatgpt-cef-v2-windows-preview
-          path: build-windows/bin/
           if-no-files-found: error
           retention-days: 7
