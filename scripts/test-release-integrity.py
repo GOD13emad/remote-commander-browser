@@ -540,8 +540,20 @@ class ReleaseIntegrityTests(unittest.TestCase):
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(transaction.returncode, 2, transaction.stderr)
-        self.assertIn("SANDBOX_TRUST_ROOT_MISSING", transaction.stderr)
+        self.assertIn("INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE", transaction.stderr)
         self.assertFalse(txn_root.exists())
+        # The separate preapproved QA namespace reaches the next independent
+        # fail-closed gate: the supplied sandbox is still not root-owned SUID.
+        # This does not fake UID or bypass the real sandbox integrity check.
+        qa_root = stage / "test/linux-swap-fixture-r1/case-release-contract/app"
+        transaction = subprocess.run(
+            ["bash", str(stage / "install-transactional.sh"), str(qa_root),
+             str(stage / "runtime/chrome-sandbox")], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(transaction.returncode, 2, transaction.stderr)
+        self.assertIn("SANDBOX_TRUST_ROOT_MISSING", transaction.stderr)
+        self.assertFalse(qa_root.exists())
         self.assertEqual(launcher.read_text(), "KEEP EXISTING LAUNCHER")
         launcher.unlink()
         # The real native metadata (not the stub) rejects the unprivileged

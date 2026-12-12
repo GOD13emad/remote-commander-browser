@@ -248,6 +248,12 @@ def install(args):
     real_root = root.resolve(strict=False)
     fixture = (Path(__file__).resolve().parents[1] /
                "test" / "linux-swap-fixture-r1").resolve(strict=False)
+    # Preserve the original INVALID_SOURCE_ROOT priority for aliases whose
+    # resolved install target is inside the source payload. Path normalization
+    # here reads directory metadata only; no candidate file contents are read.
+    source_preflight = Path(args.source).resolve(strict=False)
+    if real_root == source_preflight or real_root.is_relative_to(source_preflight):
+        raise InstallError("INVALID_SOURCE_ROOT")
     if args.fault != "None":
         ensure(real_root.is_relative_to(fixture) and real_root != fixture,
                "PUBLIC_FAULT_INJECTION_FORBIDDEN")

@@ -6,6 +6,7 @@ import pwd
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "linux_transactional_install.py"
@@ -60,6 +61,20 @@ class InstallScopeTest(unittest.TestCase):
         with self.assertRaisesRegex(MOD.InstallError,
                                     "INSTALL_ROOT_OUTSIDE_PRIVATE_SCOPE"):
             MOD.install(self._untrusted_args(outside))
+
+    def test_alias_target_inside_payload_is_refused_before_payload_io(self):
+        with tempfile.TemporaryDirectory(prefix="rc-browser-aliased-payload-") as t:
+            temp = Path(t)
+            payload = temp / "payload"
+            payload.mkdir()
+            alias = temp / "payload-alias"
+            alias.symlink_to(payload, target_is_directory=True)
+            target = alias / "must-not-create"
+            args = self._untrusted_args(target)
+            args.source = str(payload)
+            with self.assertRaisesRegex(MOD.InstallError, "INVALID_SOURCE_ROOT"):
+                MOD.install(args)
+            self.assertFalse((payload / "must-not-create").exists())
 
     def test_public_fault_refused_before_payload_io(self):
         outside = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / "Documents" / "browser"
