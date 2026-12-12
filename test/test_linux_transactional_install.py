@@ -104,6 +104,14 @@ class TestTransactionalLinux(unittest.TestCase):
             outside=self.invoke(root=Path(d)/"app",fault="AfterBaselineMove")
             self.assertEqual(outside.returncode,2)
             self.assertIn("PUBLIC_FAULT_INJECTION_FORBIDDEN",outside.stderr)
+    def test_oversized_numeric_version_rejected_before_root_creation(self):
+        # Numeric components are syntactically valid but unbounded input is not.
+        value = ("9" * 128) + ".0.0"
+        result = self.invoke(version=value)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("INVALID_VERSION", result.stderr)
+        self.assertFalse(self.app.exists())
+
     def test_path_escape_and_non_owned_current_rejected(self):
         self.good(self.invoke())
         old=self.target()
