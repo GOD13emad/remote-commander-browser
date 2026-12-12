@@ -564,6 +564,20 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertFalse((home / ".local/share/chatgpt-cef-v2").exists())
         self.assertEqual((stage / "scripts/install-local.sh").read_bytes(),
                          (ROOT / "scripts/install-local.sh").read_bytes())
+        # Foreign user icons must never be replaced, or create a partial runtime.
+        icon = home / ".local/share/icons/hicolor/512x512/apps/remote-commander-browser.png"
+        icon.parent.mkdir(parents=True)
+        icon.write_bytes(b"FOREIGN_ICON_DO_NOT_OVERWRITE")
+        refused_icon = subprocess.run(
+            ["bash", str(stage / "install.sh"), str(trusted)], cwd=self.root, env=env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(refused_icon.returncode, 28, refused_icon.stderr)
+        self.assertIn("PACKAGED_INSTALL_EXISTING_ICON_REFUSED", refused_icon.stderr)
+        self.assertEqual(icon.read_bytes(), b"FOREIGN_ICON_DO_NOT_OVERWRITE")
+        self.assertFalse((home / ".local/share/chatgpt-cef-v2").exists())
+        self.assertFalse(launcher.exists())
+        icon.unlink()
         install = subprocess.run(
             ["bash", str(stage / "install.sh"), str(trusted)], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=15,

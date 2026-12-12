@@ -34,6 +34,10 @@ APPROOT="$HOME/.local/share/chatgpt-cef-v2"
 RUNTIME="$APPROOT/runtime-v$VERSION"
 LAUNCHER="$HOME/.local/bin/chatgpt-cef-v2"
 DESKTOP="$HOME/.local/share/applications/chatgpt-cef-v2.desktop"
+# Verified first-party visual asset, reused from the exact-hash release packager.
+ICON_SOURCE="$ROOT/assets/remote-commander-browser-logo.png"
+ICON_TARGET="$HOME/.local/share/icons/hicolor/512x512/apps/remote-commander-browser.png"
+ICON_SHA256="d724415693a4a4da8c20a065db978467ae979714d9b0559ace7dc33035461195"
 [[ -f "$BUILD/chatgpt-cef-v2" && ! -L "$BUILD/chatgpt-cef-v2" && -x "$BUILD/chatgpt-cef-v2" && -f "$BUILD/chrome-sandbox" && ! -L "$BUILD/chrome-sandbox" ]] || { printf 'PACKAGED_INSTALL_PAYLOAD_MISSING\n' >&2; exit 20; }
 [[ ! -e "$RUNTIME" && ! -L "$RUNTIME" ]] || { printf 'PACKAGED_INSTALL_TARGET_EXISTS\n' >&2; exit 20; }
 [[ "$(realpath -e -- "$HOME")" == "$HOME" ]] || { printf 'PACKAGED_INSTALL_HOME_REFUSED\n' >&2; exit 21; }
@@ -43,6 +47,24 @@ done
 for existing in "$LAUNCHER" "$DESKTOP"; do
   [[ ! -e "$existing" && ! -L "$existing" ]] || { printf 'PACKAGED_INSTALL_EXISTING_LAUNCHER_REFUSED: use the manual transactional installer\n' >&2; exit 22; }
 done
+# No foreign, symlinked or replaced asset may be silently overwritten.
+[[ -f "$ICON_SOURCE" && ! -L "$ICON_SOURCE" ]] || {
+  echo PACKAGED_INSTALL_OFFICIAL_ICON_UNAVAILABLE >&2; exit 26;
+}
+[[ "$(sha256sum -- "$ICON_SOURCE" | awk '{print $1}')" == "$ICON_SHA256" ]] || {
+  echo PACKAGED_INSTALL_OFFICIAL_ICON_HASH_MISMATCH >&2; exit 26;
+}
+ICON_DIR="$(dirname -- "$ICON_TARGET")"
+for parent in "$HOME/.local/share/icons" "$HOME/.local/share/icons/hicolor" \
+              "$HOME/.local/share/icons/hicolor/512x512" "$ICON_DIR"; do
+  [[ ! -L "$parent" ]] || { echo PACKAGED_INSTALL_ICON_ANCESTOR_REFUSED >&2; exit 27; }
+done
+if [[ -e "$ICON_TARGET" || -L "$ICON_TARGET" ]]; then
+  [[ -f "$ICON_TARGET" && ! -L "$ICON_TARGET" &&
+    "$(sha256sum -- "$ICON_TARGET" | awk '{print $1}')" == "$ICON_SHA256" ]] || {
+    echo PACKAGED_INSTALL_EXISTING_ICON_REFUSED >&2; exit 28;
+  }
+fi
 # This guard is deliberately executed before creating any installation paths.
 # Use the canonical external helper, not a mutable user-writable payload path.
 helper=$(realpath -e -- "$1") || { printf 'PACKAGED_INSTALL_SANDBOX_UNTRUSTED\n' >&2; exit 25; }
@@ -93,6 +115,23 @@ exec "$BIN" "$@"
 LAUNCH
 } > "$LAUNCHER"
 chmod 0755 "$LAUNCHER"
+# Asset is user-local and cosmetic. Pin exact bytes and never clobber any
+# pre-existing file, even if an attacker creates one after initial preflight.
+for parent in "$HOME/.local/share/icons" "$HOME/.local/share/icons/hicolor" \
+              "$HOME/.local/share/icons/hicolor/512x512" "$ICON_DIR"; do
+  [[ ! -L "$parent" ]] || { echo PACKAGED_INSTALL_ICON_ANCESTOR_REFUSED >&2; exit 27; }
+done
+mkdir -p -- "$ICON_DIR"
+if [[ ! -e "$ICON_TARGET" && ! -L "$ICON_TARGET" ]]; then
+  ( set -o noclobber; cat -- "$ICON_SOURCE" > "$ICON_TARGET" ) || {
+    echo PACKAGED_INSTALL_ICON_EXCLUSIVE_CREATE_FAILED >&2; exit 29;
+  }
+  chmod 0644 -- "$ICON_TARGET"
+fi
+[[ -f "$ICON_TARGET" && ! -L "$ICON_TARGET" &&
+  "$(sha256sum -- "$ICON_TARGET" | awk '{print $1}')" == "$ICON_SHA256" ]] || {
+  echo PACKAGED_INSTALL_ICON_POSTCOPY_HASH_REFUSED >&2; exit 29;
+}
 cat > "$DESKTOP" <<DESKTOP
 [Desktop Entry]
 Version=1.0
