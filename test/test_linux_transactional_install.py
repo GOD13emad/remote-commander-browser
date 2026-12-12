@@ -448,6 +448,16 @@ raise SystemExit(99)
         self.assertIn("QA_CANARY_TIMEOUT",bad.stderr)
         self.assertEqual(old,self.target())
         self.assertEqual(len(list(self.app.glob(".qa-canary-*"))),0)
+    def test_qa_canary_rejects_external_payload_before_staging(self):
+        # A valid-looking payload outside the fixture must not be executed.
+        with tempfile.TemporaryDirectory(prefix="rc-qa-external-") as outside:
+            external = Path(outside) / "source-external"
+            shutil.copytree(self.new, external, symlinks=True)
+            result = self.invoke(source=external, qa_canary=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("PRIVATE_QA_SOURCE_SCOPE_REQUIRED", result.stderr)
+            self.assertFalse(self.app.exists())
+
     def test_public_qa_canary_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             bad=self.invoke(root=Path(d)/"external",qa_canary=True)

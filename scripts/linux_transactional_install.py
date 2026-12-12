@@ -250,6 +250,10 @@ def install(args):
     if getattr(args, "qa_canary", False):
         ensure(real_root.is_relative_to(fixture) and real_root != fixture,
                "PUBLIC_QA_CANARY_FORBIDDEN")
+        # A synthetic canary must execute only source belonging to the same
+        # private QA fixture case, never an arbitrary user-supplied payload.
+        ensure(source.is_relative_to(fixture) and source.parent == real_root.parent,
+               "PRIVATE_QA_SOURCE_SCOPE_REQUIRED")
     # Resolve the selected namespace before mutation: an ancestor symlink can
     # redirect a lexical install root to an unintended filesystem location.
     for ancestor in root.parents:
