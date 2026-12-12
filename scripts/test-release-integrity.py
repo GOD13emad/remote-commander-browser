@@ -88,6 +88,15 @@ class ReleaseIntegrityTests(unittest.TestCase):
         member.mkdir()
         self.rejected()
 
+    def test_release_version_parser_accepts_exact_ascii_grammar(self):
+        for version in ("0.0.0", "1.2.3", "12.34.56-rc.1", "1.2.3-A.b--"):
+            with self.subTest(version=version):
+                self.assertTrue(MODULE.valid_release_version(version))
+        for version in ("", "1.2", "1.2.3-", "1.2.3--bad",
+                        "1.2.3-rc_1", "1.2.3-é", "1.2.3-" + "a" * 100000):
+            with self.subTest(version=version[:50]):
+                self.assertFalse(MODULE.valid_release_version(version))
+
     def test_invalid_version_rejected(self):
         for value in ("../0.8", "v0.8.0", "0.8.0/../../x", "0.8.0;echo unsafe", ""):
             with self.subTest(value=value), self.assertRaises(MODULE.IntegrityError):
