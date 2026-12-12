@@ -20,6 +20,17 @@ SPEC.loader.exec_module(MODULE)
 VERSION = "0.8.2-rc.1"
 
 class ReleaseIntegrityTests(unittest.TestCase):
+    def assert_r213_denied(self, result, purge=False):
+        """Preserve every fixture artifact; no legacy uninstall or profile purge."""
+        if purge:
+            self.assertEqual(result.returncode, 64, result.stderr)
+            self.assertIn("R213_PROFILE_PURGE_FORBIDDEN", result.stderr)
+        else:
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("R213_RETIREMENT_STATUS=DEFER reason=", result.stdout)
+            self.assertIn("R213_DELETE_COUNT=0", result.stdout)
+
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="browser release integrity ")
         self.addCleanup(self.temp.cleanup)
@@ -395,6 +406,9 @@ class ReleaseIntegrityTests(unittest.TestCase):
         for directory in ("scripts", "build/bin", ".deps/cef", "assets"):
             (fixture / directory).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / "package-release.sh", fixture / "scripts" / "package-release.sh")
+        # Preserve the real pinned icon and checksum validation in isolated fixtures.
+        shutil.copyfile(ROOT / 'assets' / 'remote-commander-browser-logo.png',
+                        fixture / 'assets' / 'remote-commander-browser-logo.png')
         shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
         shutil.copyfile(ROOT / "scripts/install-local.sh", fixture / "scripts/install-local.sh")
         shutil.copyfile(ROOT / "scripts/linux_transactional_install.py", fixture / "scripts/linux_transactional_install.py")
@@ -457,6 +471,9 @@ class ReleaseIntegrityTests(unittest.TestCase):
         home.mkdir()
         tools.mkdir()
         shutil.copyfile(ROOT / "scripts/package-release.sh", fixture / "scripts/package-release.sh")
+        # Preserve the real pinned icon and checksum validation in isolated fixtures.
+        shutil.copyfile(ROOT / 'assets' / 'remote-commander-browser-logo.png',
+                        fixture / 'assets' / 'remote-commander-browser-logo.png')
         shutil.copyfile(ROOT / "scripts/uninstall-local.sh", fixture / "scripts/uninstall-local.sh")
         shutil.copyfile(ROOT / "scripts/install-local.sh", fixture / "scripts/install-local.sh")
         shutil.copyfile(ROOT / "scripts/linux_transactional_install.py", fixture / "scripts/linux_transactional_install.py")
@@ -1131,20 +1148,19 @@ class ReleaseIntegrityTests(unittest.TestCase):
         script = ROOT / "scripts" / "uninstall-local.sh"
         proc = subprocess.run(["bash", str(script)], env=env,
                               capture_output=True, text=True, timeout=12)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("UNINSTALL_SANDBOX_REFERENCED_BY_ANOTHER_VERSION", proc.stderr)
+        self.assert_r213_denied(proc)
         self.assertTrue(old_sandbox.is_file())
         self.assertTrue((newer / "chrome-sandbox").is_symlink())
         self.assertTrue(launcher.is_file())
         self.assertTrue(desktop.is_file())
         self.assertEqual((profile / "session").read_text(), "PRESERVE")
-        # Without the cross-version dependency, retirement may proceed, but
-        # it must never remove the newer launcher, desktop entry or profile.
+        # Even without a cross-version dependency, current NoRetire policy
+        # refuses mutation until independently verified owner admission.
         (newer / "chrome-sandbox").unlink()
         retired = subprocess.run(["bash", str(script)], env=env,
                                 capture_output=True, text=True, timeout=12)
-        self.assertEqual(retired.returncode, 0, retired.stderr)
-        self.assertFalse(old.exists())
+        self.assert_r213_denied(retired)
+        self.assertTrue(old.is_dir())
         self.assertTrue(newer.exists())
         self.assertTrue(launcher.is_file())
         self.assertTrue(desktop.is_file())
@@ -1163,8 +1179,8 @@ class ReleaseIntegrityTests(unittest.TestCase):
         env = {**os.environ, "HOME": str(home)}
         p = subprocess.run(["bash", str(ROOT / "scripts" / "uninstall-local.sh")],
                            env=env, capture_output=True, text=True, timeout=12)
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn("UNINSTALL_RUNTIME_REPARSE_REFUSED", p.stderr)
+        self.assert_r213_denied(p)
+        self.assertTrue((base / f"runtime-v{uninstall_version}").is_symlink())
         self.assertEqual((outside / "sentinel").read_text(), "DO_NOT_TOUCH")
 
     @unittest.skipUnless(os.name == "posix", "Linux launcher assignment semantics")
@@ -1195,8 +1211,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
             ["bash", str(ROOT / "scripts/uninstall-local.sh")],
             env={**os.environ, "HOME": str(home)},
             capture_output=True, text=True, timeout=12)
-        self.assertEqual(result.returncode, 48, result.stderr)
-        self.assertIn("UNINSTALL_LAUNCHER_RUNTIME_AMBIGUOUS", result.stderr)
+        self.assert_r213_denied(result)
         self.assertEqual((old / "OLD_SENTINEL").read_text(), "PRESERVE")
         self.assertEqual((newer / "NEW_SENTINEL").read_text(), "PRESERVE")
         self.assertTrue(launcher.is_file())
@@ -1231,8 +1246,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
                     ["bash", str(ROOT / "scripts/uninstall-local.sh")],
                     env={**os.environ, "HOME": str(home)},
                     capture_output=True, text=True, timeout=12)
-                self.assertEqual(result.returncode, 48, result.stderr)
-                self.assertIn("UNINSTALL_LAUNCHER_RUNTIME_AMBIGUOUS", result.stderr)
+                self.assert_r213_denied(result)
                 self.assertEqual((old / "OLD_SENTINEL").read_text(), "PRESERVE")
                 self.assertEqual((newer / "NEW_SENTINEL").read_text(), "PRESERVE")
                 self.assertTrue(launcher.is_file())
@@ -1271,8 +1285,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
                 result = subprocess.run(
                     cmd, env={**os.environ, "HOME": str(home)},
                     capture_output=True, text=True, timeout=12)
-                self.assertEqual(result.returncode, 48, result.stderr)
-                self.assertIn("UNINSTALL_LAUNCHER_RUNTIME_AMBIGUOUS", result.stderr)
+                self.assert_r213_denied(result, purge=purge)
                 self.assertEqual(launcher.read_text(encoding="utf-8"), source)
                 self.assertEqual(desktop.read_text(encoding="utf-8"), "KEEP_DESKTOP")
                 self.assertEqual((old / "KEEP_OLD").read_text(), "PRESERVE")
@@ -1318,8 +1331,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
                     result = subprocess.run(
                         cmd, env={**os.environ, "HOME": str(home)},
                         capture_output=True, text=True, timeout=12)
-                    self.assertEqual(result.returncode, 49, result.stderr)
-                    self.assertIn("UNINSTALL_HOME_REPARSE_REFUSED", result.stderr)
+                    self.assert_r213_denied(result, purge=purge)
                     self.assertEqual(sentinel.read_text(), "PRESERVE")
                     self.assertTrue(launcher.is_file())
                     self.assertEqual(desktop.read_text(), "PRESERVE_DESKTOP")
@@ -1345,10 +1357,12 @@ class ReleaseIntegrityTests(unittest.TestCase):
             ["bash", str(ROOT / "scripts/uninstall-local.sh")],
             env={**os.environ, "HOME": str(home)},
             capture_output=True, text=True, timeout=12)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(old.exists())
-        self.assertFalse(launcher.exists())
-        self.assertFalse(desktop.exists())
+        # The historical method name predates the accepted NoRetire policy:
+        # now even a single apparently inactive runtime is never deleted.
+        self.assert_r213_denied(result)
+        self.assertTrue(old.is_dir())
+        self.assertTrue(launcher.is_file())
+        self.assertTrue(desktop.is_file())
         self.assertEqual((profile / "session").read_text(), "KEEP_PROFILE")
 
     @unittest.skipUnless(os.name == "posix", "Linux ancestor-symlink semantics")
@@ -1376,8 +1390,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
                     ["bash", str(ROOT / "scripts" / "uninstall-local.sh")],
                     env={**os.environ, "HOME": str(home)},
                     capture_output=True, text=True, timeout=12)
-                self.assertNotEqual(p.returncode, 0, p.stdout)
-                self.assertIn("UNINSTALL_ANCESTOR_REPARSE_REFUSED", p.stderr)
+                self.assert_r213_denied(p)
                 self.assertEqual(sentinel.read_text(encoding="utf-8"), "PRESERVE")
 
     @unittest.skipUnless(os.name == "posix", "Linux config ancestor-symlink semantics")
@@ -1399,8 +1412,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
             ["bash", str(ROOT / "scripts" / "uninstall-local.sh"), "--purge-profile"],
             env={**os.environ, "HOME": str(home)},
             capture_output=True, text=True, timeout=12)
-        self.assertNotEqual(p.returncode, 0, p.stdout)
-        self.assertIn("UNINSTALL_ANCESTOR_REPARSE_REFUSED", p.stderr)
+        self.assert_r213_denied(p, purge=True)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "PRESERVE")
         self.assertTrue(runtime.is_dir())
 
