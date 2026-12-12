@@ -54,5 +54,7 @@ class ProfileIsolation(unittest.TestCase):
         self.assertIn("CefExecuteProcess(",SRC)
         self.assertIn("settings.persist_session_cookies = 1;",SRC)
 
+    def test_linux_cef_child_stack_protector_unchanged(self):
+        self.assertIn("#if defined(__linux__)\nNO_STACK_PROTECTOR\n#endif\nint RunBrowser(", SRC)
 if __name__=="__main__":
     unittest.main(verbosity=2)
