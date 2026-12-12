@@ -112,6 +112,15 @@ class TestTransactionalLinux(unittest.TestCase):
         self.assertIn("INVALID_VERSION", result.stderr)
         self.assertFalse(self.app.exists())
 
+    def test_numeric_component_bounds_reject_oversized_component(self):
+        # Even a sub-64-character CLI version must have bounded numeric parts.
+        for value in (("9" * 21) + ".0.0", "0." + ("9" * 21) + ".0",
+                      "0.0.0-rc." + ("9" * 21)):
+            result = self.invoke(version=value)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("INVALID_VERSION", result.stderr)
+            self.assertFalse(self.app.exists())
+
     def test_path_escape_and_non_owned_current_rejected(self):
         self.good(self.invoke())
         old=self.target()

@@ -223,7 +223,7 @@ def owned_version_directory(root: Path, target: str) -> bool:
 def install(args):
     # Bound attacker-controlled version length before regex or filesystem work.
     ensure(isinstance(args.version, str) and 1 <= len(args.version) <= 64 and
-           re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?", args.version) is not None,
+           re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,20}\.[0-9]{1,20}(?:-rc\.[0-9]{1,20})?", args.version) is not None,
            "INVALID_VERSION")
     source = Path(args.source).resolve(strict=True)
     root = Path(os.path.abspath(args.install_root))
