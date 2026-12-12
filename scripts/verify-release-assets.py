@@ -77,13 +77,36 @@ def verify(version: str, directory: Path) -> dict[str, str]:
         verified[asset] = actual_hash
     return verified
 
+def trusted_cli_release_stage(value: Path) -> Path:
+    """Admit only the canonical fixed producer stage for release CLI execution.
+
+    verify() remains usable for isolated fixtures without mutating the stage.
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    if Path.cwd().resolve() != repo_root or value != Path("dist") / "release":
+        raise IntegrityError("RELEASE_STAGING_DIRECTORY_DENIED")
+    dist_root = repo_root / "dist"
+    candidate = dist_root / "release"
+    if (
+        not dist_root.is_dir()
+        or dist_root.is_symlink()
+        or (hasattr(dist_root, "is_junction") and dist_root.is_junction())
+        or not candidate.is_dir()
+        or candidate.is_symlink()
+        or (hasattr(candidate, "is_junction") and candidate.is_junction())
+        or candidate.resolve() != repo_root / "dist" / "release"
+    ):
+        raise IntegrityError("RELEASE_STAGING_DIRECTORY_DENIED")
+    return candidate
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version")
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
-        verified = verify(args.version, args.directory)
+        verified = verify(args.version, trusted_cli_release_stage(args.directory))
     except (IntegrityError, OSError) as exc:
         print(f"RELEASE_PRODUCER_SHA256_FAIL: {exc}", file=sys.stderr)
         return 1

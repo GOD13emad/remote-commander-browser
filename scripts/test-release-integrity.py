@@ -111,15 +111,111 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.manifest.write_text(record[:64] + " \t" + record[66:], encoding="ascii")
         self.rejected()
 
+    def _isolated_cli_stage(self):
+        fake = self.root / "isolated-repository"
+        (fake / "scripts").mkdir(parents=True)
+        shutil.copyfile(
+            ROOT / "scripts" / "verify-release-assets.py",
+            fake / "scripts" / "verify-release-assets.py",
+        )
+        stage = fake / "dist" / "release"
+        shutil.copytree(self.release, stage)
+        return fake, stage
+
     def test_cli_returns_nonzero_for_bad_hash(self):
-        (self.release / self.setup).write_bytes(b"TAMPERED")
         import sys
+        fake, stage = self._isolated_cli_stage()
+        (stage / self.setup).write_bytes(b"TAMPERED")
         result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "verify-release-assets.py"), VERSION, str(self.release)],
-            capture_output=True, text=True, timeout=15,
+            [sys.executable, str(fake / "scripts" / "verify-release-assets.py"),
+             VERSION, "dist/release"],
+            cwd=fake, capture_output=True, text=True, timeout=15,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("RELEASE_PRODUCER_SHA256_FAIL", result.stderr)
+        self.assertIn("Producer checksum mismatch", result.stderr)
+
+    def test_cli_accepts_only_canonical_fixed_stage(self):
+        import sys
+        fake, _ = self._isolated_cli_stage()
+        result = subprocess.run(
+            [sys.executable, str(fake / "scripts" / "verify-release-assets.py"),
+             VERSION, "dist/release"],
+            cwd=fake, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RELEASE_PRODUCER_SHA256_PASS", result.stdout)
+
+    def test_cli_rejects_external_valid_stage(self):
+        import sys
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "verify-release-assets.py"),
+             VERSION, str(self.release)],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RELEASE_STAGING_DIRECTORY_DENIED", result.stderr)
+
+    def test_cli_rejects_stage_aliases(self):
+        import sys
+        fake, stage = self._isolated_cli_stage()
+        for candidate in (str(stage), "dist/../dist/release",
+                          "../dist/release", "dist/release/../release"):
+            with self.subTest(candidate=candidate):
+                result = subprocess.run(
+                    [sys.executable, str(fake / "scripts" / "verify-release-assets.py"),
+                     VERSION, candidate],
+                    cwd=fake, capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("RELEASE_STAGING_DIRECTORY_DENIED", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink stage semantics")
+    def test_cli_rejects_symlinked_dist_ancestor(self):
+        import sys
+        fake = self.root / "redirected-repo"
+        (fake / "scripts").mkdir(parents=True)
+        shutil.copyfile(
+            ROOT / "scripts" / "verify-release-assets.py",
+            fake / "scripts" / "verify-release-assets.py",
+        )
+        outside = self.root / "outside-stage"
+        shutil.copytree(self.release, outside / "release")
+        (fake / "dist").symlink_to(outside, target_is_directory=True)
+        result = subprocess.run(
+            [sys.executable, str(fake / "scripts" / "verify-release-assets.py"),
+             VERSION, "dist/release"],
+            cwd=fake, capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RELEASE_STAGING_DIRECTORY_DENIED", result.stderr)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction stage semantics")
+    def test_cli_rejects_junctioned_dist_ancestor(self):
+        import sys
+        fake = self.root / "junctioned-repo"
+        (fake / "scripts").mkdir(parents=True)
+        shutil.copyfile(
+            ROOT / "scripts" / "verify-release-assets.py",
+            fake / "scripts" / "verify-release-assets.py",
+        )
+        outside = self.root / "outside-junction-stage"
+        shutil.copytree(self.release, outside / "release")
+        junction = fake / "dist"
+        created = subprocess.run(
+            ["cmd.exe", "/D", "/C", "mklink", "/J", str(junction), str(outside)],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertTrue(junction.is_junction())
+        result = subprocess.run(
+            [sys.executable, str(fake / "scripts" / "verify-release-assets.py"),
+             VERSION, "dist/release"],
+            cwd=fake, capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RELEASE_STAGING_DIRECTORY_DENIED", result.stderr)
+
 
     @unittest.skipUnless(os.name == "posix", "native POSIX symlink semantics")
     def test_symlink_member_rejected(self):
