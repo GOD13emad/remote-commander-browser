@@ -572,5 +572,44 @@ class TestHashInputBoundary(unittest.TestCase):
                                         "PAYLOAD_FILE_TOO_LARGE"):
                 self.mod.sha256(p)
 
+class TestVersionMetadataBoundary(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("txn_metadata_boundary", SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def test_metadata_replacement_by_symlink_rejected(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "root"
+            target = "v0.8.3-aaaaaaaaaaaa"
+            version = root / target
+            version.mkdir(parents=True)
+            for name in ("chatgpt-cef-v2", "launch.sh"):
+                (version / name).write_text("fixture")
+            metadata = version / "product-install.json"
+            body = json.dumps({"schema": 1, "version": "0.8.3",
+                               "manifestSha256": "a" * 64, "automaticUpdate": False})
+            metadata.write_text(body)
+            outside = base / "outside.json"
+            outside.write_text(body)
+            self.assertTrue(self.mod.owned_version_directory(root, target))
+            real_stat = os.stat
+            swapped = False
+            def replace_after_stat(path, *args, **kwargs):
+                nonlocal swapped
+                result = real_stat(path, *args, **kwargs)
+                if (not swapped and not isinstance(path, int) and
+                    (os.fspath(path) == str(metadata) or
+                     (os.fspath(path) == metadata.name and kwargs.get("dir_fd") is not None))):
+                    swapped = True
+                    metadata.unlink()
+                    metadata.symlink_to(outside)
+                return result
+            with mock.patch("os.stat", side_effect=replace_after_stat):
+                self.assertFalse(self.mod.owned_version_directory(root, target))
+            self.assertTrue(swapped)
+
 if __name__=="__main__":
     unittest.main(verbosity=2)

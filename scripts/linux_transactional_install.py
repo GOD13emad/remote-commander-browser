@@ -207,21 +207,35 @@ def owned_version_directory(root: Path, target: str) -> bool:
         r"v([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)-([0-9a-f]{12})", target)
     if not match:
         return False
-    directory = root / target
-    if (directory.is_symlink() or not directory.is_dir() or
-            directory.resolve().parent != root.resolve()):
-        return False
-    for name in ("chatgpt-cef-v2", "launch.sh", "product-install.json"):
-        entry = directory / name
-        if entry.is_symlink() or not entry.is_file():
-            return False
-    metadata = directory / "product-install.json"
-    if metadata.stat().st_size > 4096:
-        return False
+    # Pin both directories and read metadata through the same regular-file
+    # descriptor checked below. Never reopen a pathname after checking it.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root_fd = version_fd = None
     try:
-        info = json.loads(metadata.read_text(encoding="utf-8"))
+        root_fd = os.open(root, flags)
+        version_fd = os.open(target, flags, dir_fd=root_fd)
+        for name in ("chatgpt-cef-v2", "launch.sh", "product-install.json"):
+            entry = os.stat(name, dir_fd=version_fd, follow_symlinks=False)
+            if not stat.S_ISREG(entry.st_mode):
+                return False
+        fd = os.open("product-install.json",
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=version_fd)
+        with os.fdopen(fd, "rb") as metadata:
+            entry = os.fstat(metadata.fileno())
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size > 4096:
+                return False
+            raw = metadata.read(4097)
+            if len(raw) > 4096:
+                return False
+            info = json.loads(raw.decode("utf-8"))
     except (OSError, UnicodeError, ValueError):
         return False
+    finally:
+        if version_fd is not None:
+            os.close(version_fd)
+        if root_fd is not None:
+            os.close(root_fd)
     if not isinstance(info, dict):
         return False
     digest = info.get("manifestSha256")
