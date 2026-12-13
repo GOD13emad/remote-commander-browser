@@ -10,9 +10,13 @@ A hardened, cross-platform native browser shell for Remote Commander workflows, 
 
 ## Release status
 
-**[Published Stable v0.8.1](https://github.com/GOD13emad/remote-commander-browser/releases/tag/v0.8.1) — live local Commander monitoring, cross-platform.** Current development `main` includes post-release work and is not itself a published update. [v0.8.3-rc.3](https://github.com/GOD13emad/remote-commander-browser/releases/tag/v0.8.3-rc.3) is an opt-in prerelease, not Stable.
+**v0.9.0 — Glass browser release preparation.** Native Glass is the default in
+this versioned source; use --rc-classic-chrome for the former look.
+See docs/RELEASE_0.9.0.md. This build has not yet been tagged, signed
+or publicly released; final reviewer and owner GUI acceptance are open.
 
-Canonical source and release repository: [GOD13emad/remote-commander-browser](https://github.com/GOD13emad/remote-commander-browser). The [TandemVector Labs collaboration fork](https://github.com/TandemVector-Labs/remote-commander-browser-fork) is separate. The former organization repository URL redirects to the original repository; use the current canonical path for new instructions.
+
+**Historical v0.8.1 capabilities — Commander monitoring**
 
 v0.8.1 keeps Browser-origin command authority disabled, but adds a native live monitor panel fed by an owner-private local snapshot written by Remote Commander Core. The panel reports Core identity, GUI-control readiness, background-browser readiness, durable workflow count, Agent Extension count, and active operation/lock counts on both Windows and Linux. Existing chat/project binding evidence remains an independent fail-closed read-only layer.
 
@@ -79,10 +83,10 @@ Runtime self-test requires an X11 display and a correctly configured Chromium sa
 After building:
 
 ```bash
-./scripts/install-local.sh
+./scripts/install-local.sh TRUSTED_SANDBOX
 ```
 
-The installer copies the runtime to the user's local application directory and configures `chrome-sandbox` as `root:root` mode `4755` using `sudo`. Review the script before running it.
+The fresh installer copies the runtime to the user's local application directory and links an already administrator-provisioned matching root-owned mode-4755 helper in a protected system directory. It never invokes sudo, refuses existing launchers, and preserves profiles. Review the source and verify the helper and release provenance before running it.
 
 ## Architecture
 
