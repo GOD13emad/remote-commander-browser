@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """QA on mock payloads; no production installation, sudo, network, or actual GUI."""
 import importlib.util
+import io
+import multiprocessing
+from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -15,6 +18,30 @@ ROOT = HERE.parent
 SCRIPT = ROOT / "scripts/linux_transactional_install.py"
 TRUSTED = Path(os.environ.get("RC_BROWSER_TEST_APPROVED_SANDBOX",
     "/home/mmz/.local/share/chatgpt-cef-v2/runtime-v0.8.3-rc.2-qa114.3b818244/chrome-sandbox"))
+
+def _run_installer_cli_in_isolated_python(argv, writer):
+    """Preserve CLI parsing and process isolation without an unchecked exec argv."""
+    output, errors = io.StringIO(), io.StringIO()
+    rc = 1
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "transactional_installer_cli_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        old_argv = sys.argv
+        try:
+            sys.argv = [str(SCRIPT), *argv]
+            with redirect_stdout(output), redirect_stderr(errors):
+                try:
+                    rc = module.main()
+                except SystemExit as exc:
+                    rc = int(exc.code) if isinstance(exc.code, int) else 1
+        finally:
+            sys.argv = old_argv
+        writer.send((rc, output.getvalue(), errors.getvalue()))
+    finally:
+        writer.close()
+
 
 class TestTransactionalLinux(unittest.TestCase):
     def setUp(self):
@@ -50,7 +77,36 @@ class TestTransactionalLinux(unittest.TestCase):
               "--version", version, "--fault", fault]
         if qa_canary:
             args += ["--qa-canary", "--qa-canary-timeout", str(canary_timeout)]
-        return subprocess.run(args, capture_output=True, text=True, timeout=18)
+        # A fresh spawned interpreter preserves independent CLI execution,
+        # argparse and return-code semantics without assembling a tainted
+        # external process command line from fixture-controlled paths.
+        ctx = multiprocessing.get_context("spawn")
+        reader, writer = ctx.Pipe(duplex=False)
+        worker = ctx.Process(
+            target=_run_installer_cli_in_isolated_python, args=(args[2:], writer))
+        worker.start()
+        writer.close()
+        try:
+            worker.join(18)
+            if worker.is_alive():
+                worker.kill()
+                worker.join()
+                raise TimeoutError("INSTALLER_CLI_FIXTURE_TIMEOUT")
+            if not reader.poll(1):
+                raise RuntimeError("INSTALLER_CLI_FIXTURE_NO_RESULT")
+            rc, output, errors = reader.recv()
+            if worker.exitcode != 0:
+                raise RuntimeError("INSTALLER_CLI_FIXTURE_EXITED_UNEXPECTEDLY")
+            return subprocess.CompletedProcess(args, rc, output, errors)
+        finally:
+            reader.close()
+    def test_cli_adapter_never_executes_untrusted_argv(self):
+        # A fixture path may be adversarial; never execute it as a command.
+        from unittest.mock import patch
+        with patch("subprocess.run", side_effect=AssertionError("UNSAFE_COMMAND_LINE")):
+            outcome = self.invoke(version="0.8.1")
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+
     def good(self,p):
         self.assertEqual(p.returncode,0,p.stderr)
         return json.loads(p.stdout)
@@ -332,6 +388,9 @@ class TestTransactionalLinux(unittest.TestCase):
         original = self.target()
         child = r'''
 import importlib.util
+import io
+import multiprocessing
+from contextlib import redirect_stderr, redirect_stdout
 import os
 from pathlib import Path
 from argparse import Namespace
