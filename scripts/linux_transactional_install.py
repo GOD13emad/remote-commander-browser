@@ -117,6 +117,11 @@ def capture_bounded_qa_output(child: subprocess.Popen, seconds: int):
 def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
     """Owner-invoked offline synthetic canary; never uses a primary browser profile."""
     ensure(1 <= seconds <= 15, "QA_CANARY_TIMEOUT_OUT_OF_RANGE")
+    ensure(isinstance(swap_id, str) and
+           re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", swap_id) is not None,
+           "QA_CANARY_INVALID_SWAP_ID")
+    ensure(dest.parent == root and not root.is_symlink() and not dest.is_symlink(),
+           "QA_CANARY_UNSAFE_DIRECTORY")
     profile = root / (".qa-canary-" + swap_id)
     ensure(not os.path.lexists(profile), "QA_CANARY_PROFILE_ALREADY_EXISTS")
     profile.mkdir(mode=0o700)
@@ -129,9 +134,32 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
            "--cgwa-profile-dir=" + str(profile)]
     child = None
     try:
-        child = subprocess.Popen(cmd, cwd=profile, env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True)
+        # Open the candidate directory and launcher without following leaf
+        # symlinks. Execute the same checked inode, not a reopened pathname.
+        # This is owner-invoked fixture QA, not a sandbox for hostile code.
+        directory_fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            directory_info = os.fstat(directory_fd)
+            ensure(directory_info.st_uid == os.getuid() and
+                   not (directory_info.st_mode & 0o022),
+                   "QA_CANARY_UNSAFE_DIRECTORY")
+            launcher_fd = os.open("launch.sh", os.O_RDONLY | os.O_NOFOLLOW |
+                                  os.O_NONBLOCK, dir_fd=directory_fd)
+            try:
+                launcher_info = os.fstat(launcher_fd)
+                ensure(stat.S_ISREG(launcher_info.st_mode) and
+                       launcher_info.st_uid == os.getuid() and
+                       launcher_info.st_mode & stat.S_IXUSR and
+                       not (launcher_info.st_mode & 0o6022),
+                       "QA_CANARY_UNSAFE_LAUNCHER")
+                child = subprocess.Popen(cmd, executable=f"/proc/self/fd/{launcher_fd}",
+                    pass_fds=(launcher_fd,), cwd=profile, env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    start_new_session=True)
+            finally:
+                os.close(launcher_fd)
+        finally:
+            os.close(directory_fd)
         try:
             output, errors = capture_bounded_qa_output(child, seconds)
         except subprocess.TimeoutExpired as exc:

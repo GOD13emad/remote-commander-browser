@@ -60,6 +60,26 @@ class FatalDiagnostics(unittest.TestCase):
                 mod.qa_canary_check(root, dest, "unsafe-log", 3)
             self.assertFalse((root / ".qa-canary-unsafe-log").exists())
 
+    def test_launcher_symlink_rejected_before_execution(self):
+        spec = importlib.util.spec_from_file_location("txn_launcher_fd", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dest = root / "candidate"
+            dest.mkdir()
+            outside = root / "external-fixture.sh"
+            sentinel = root / "unexpected-execution"
+            outside.write_text("#!/bin/sh\n"
+                "touch '" + str(sentinel) + "'\n"
+                "printf 'CGWA_SELFTEST PASS\\nCGWA_LAST_TAB_SELFTEST PASS\\nCGWA_UI_TAB_CLOSE_SELFTEST PASS\\n' >&2\n")
+            outside.chmod(0o700)
+            (dest / "launch.sh").symlink_to(outside)
+            with self.assertRaises((mod.InstallError, OSError)):
+                mod.qa_canary_check(root, dest, "symlink-launcher", 3)
+            self.assertFalse(sentinel.exists())
+            self.assertFalse((root / ".qa-canary-symlink-launcher").exists())
+
     def test_oversized_output_is_rejected_before_unbounded_capture(self):
         spec = importlib.util.spec_from_file_location("txn_capture", SCRIPT)
         mod = importlib.util.module_from_spec(spec)
