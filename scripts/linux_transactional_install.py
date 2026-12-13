@@ -35,10 +35,11 @@ def ensure(condition: bool, code: str):
         raise InstallError(code)
 
 
-def sha256(p: Path) -> str:
+def sha256(p: Path, *, dir_fd: int | None = None) -> str:
     """Hash a bounded regular file without following a leaf symlink or FIFO."""
     h = hashlib.sha256()
-    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                 dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())
         ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
@@ -66,14 +67,15 @@ def raise_walk_error(error: OSError):
     raise error
 
 
-def sync_payload(root: Path):
+def sync_payload(root: Path, *, dir_fd: int | None = None):
     """Sync staged files using held directory fds, never a reopened pathname.
 
     Do not follow symlinks or allow a late FIFO/device substitution to block
     an installer before the version-pointer transaction.
     """
     for _, _, filenames, directory_fd in os.fwalk(
-            root, topdown=False, follow_symlinks=False, onerror=raise_walk_error):
+            root, topdown=False, follow_symlinks=False, onerror=raise_walk_error,
+            dir_fd=dir_fd):
         for name in filenames:
             entry = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
             if stat.S_ISLNK(entry.st_mode):
@@ -221,19 +223,28 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
         sync_dir(root)
 
 
-def contents(src: Path, helper: Path):
+def contents(src: Path, helper: Path, *, dir_fd: int | None = None):
     """Manifest only fd-bound regular files; never follow a replaced parent."""
     entries = []
     for location, directories, filenames, parent_fd in os.fwalk(
-            src, topdown=True, follow_symlinks=False, onerror=raise_walk_error):
+            src, topdown=True, follow_symlinks=False, onerror=raise_walk_error,
+            dir_fd=dir_fd):
         prefix = Path(location).relative_to(src)
         for name in sorted(set(directories + filenames)):
             rel = (prefix / name).as_posix()
             metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if stat.S_ISLNK(metadata.st_mode):
                 # A known root-owned sandbox helper is the sole admitted link.
-                ensure(rel == "chrome-sandbox" and
-                       Path(os.path.realpath(os.path.join(location, name))) == helper,
+                if dir_fd is None:
+                    resolved = Path(os.path.realpath(os.path.join(location, name)))
+                else:
+                    link = os.readlink(name, dir_fd=parent_fd)
+                    if os.path.isabs(link):
+                        resolved = Path(os.path.realpath(link))
+                    else:
+                        actual_parent = os.readlink(f"/proc/self/fd/{parent_fd}")
+                        resolved = Path(os.path.realpath(os.path.join(actual_parent, link)))
+                ensure(rel == "chrome-sandbox" and resolved == helper,
                        "PAYLOAD_SYMLINK_REFUSED:" + rel)
                 entries.append(rel + "|" + sha256(helper))
                 continue
@@ -279,7 +290,8 @@ def copy_payload_file(source, destination, *, source_dir_fd=None, dest_dir_fd=No
     return destination
 
 
-def copy_payload_directory(source: Path, stage: Path, helper: Path):
+def copy_payload_directory(source: Path, stage: Path, helper: Path,
+                           *, destination_parent_fd: int | None = None):
     """Traverse immutable held directories; refuse a late symlink parent swap.
 
     Each source child is opened relative to its already checked parent FD.
@@ -320,7 +332,9 @@ def copy_payload_directory(source: Path, stage: Path, helper: Path):
 
     source_fd = os.open(source, directory_flags)
     try:
-        stage_fd = os.open(stage, directory_flags)
+        stage_fd = (os.open(stage, directory_flags)
+                    if destination_parent_fd is None else
+                    os.open(stage.name, directory_flags, dir_fd=destination_parent_fd))
         try:
             walk(source_fd, stage_fd, True)
         finally:
@@ -404,6 +418,43 @@ def assert_unredirected_install_root(root: Path) -> None:
     ensure(not root.is_symlink() and
            os.path.realpath(os.fspath(root)) == os.fspath(root),
            "INSTALL_ROOT_REDIRECTED_AFTER_PREFLIGHT")
+
+
+def validate_pinned_install_root(root: Path, root_fd: int, lock_fd: int):
+    """Bind a write stage to the inode that owns the already-flocked lock."""
+    assert_unredirected_install_root(root)
+    actual = os.fstat(root_fd)
+    named = root.stat(follow_symlinks=False)
+    held_lock = os.fstat(lock_fd)
+    named_lock = os.stat(".swap.lock", dir_fd=root_fd, follow_symlinks=False)
+    ensure(stat.S_ISDIR(actual.st_mode) and actual.st_uid == os.getuid() and
+           not (actual.st_mode & 0o022) and
+           (actual.st_dev, actual.st_ino) == (named.st_dev, named.st_ino) and
+           stat.S_ISREG(named_lock.st_mode) and
+           (held_lock.st_dev, held_lock.st_ino) ==
+           (named_lock.st_dev, named_lock.st_ino),
+           "LOCKED_INSTALL_ROOT_REPLACED")
+
+
+def open_pinned_install_root(root: Path, lock_fd: int) -> int:
+    """Return an owned root directory descriptor after identity verification."""
+    assert_unredirected_install_root(root)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        validate_pinned_install_root(root, fd, lock_fd)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
+
+
+def write_new_stage_text(stage_fd: int, name: str, contents: str, mode: int):
+    """Create the exact staged file under its held parent, never a pathname."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 mode, dir_fd=stage_fd)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(contents)
+        os.fchmod(f.fileno(), mode)
 
 
 def install(args):
@@ -528,33 +579,49 @@ def install(args):
         failed = root / ("current.failed-" + swap_id)
         for p in (dest, stage, pending, rollback, failed):
             ensure(not os.path.lexists(p), "VERSION_OR_SWAP_PATH_ALREADY_EXISTS")
-        stage.mkdir(mode=0o700)
+        # Stage all writes beneath the *held* inode that owns the flock.
+        # A same-UID actor renaming the root pathname cannot redirect payload.
+        root_stage_fd = open_pinned_install_root(root, lock.fileno())
         try:
-            copy_payload_directory(source, stage, helper)
-            ensure(contents(stage, helper) == entries, "PAYLOAD_COPY_HASH_MISMATCH")
-            (stage / "product-install.json").write_text(
-                json.dumps({"schema": 1, "version": args.version,
-                            "manifestSha256": manifest_hash,
-                            "installedAt": datetime.now(timezone.utc).isoformat(),
-                            "automaticUpdate": False}, sort_keys=True) + "\n")
-            exe_hash = sha256(stage / "chatgpt-cef-v2")
-            helper_hash = sha256(helper)
-            launcher = stage / "launch.sh"
-            launcher.write_text(
-                "#!/bin/sh\nset -eu\n"
-                "BIN=$(dirname \"$(realpath \"$0\")\")/chatgpt-cef-v2\n"
-                "SANDBOX=$(dirname \"$(realpath \"$0\")\")/chrome-sandbox\n"
-                f"test \"$(sha256sum \"$BIN\" | cut -d' ' -f1)\" = {shlex.quote(exe_hash)} || exit 23\n"
-                f"test \"$(sha256sum \"$SANDBOX\" | cut -d' ' -f1)\" = {shlex.quote(helper_hash)} || exit 24\n"
-                "test \"$(stat -Lc '%u:%a' \"$SANDBOX\")\" = 0:4755 || exit 25\n"
-                "exec \"$BIN\" \"$@\"\n")
-            launcher.chmod(0o700)
-            sync_payload(stage)
-            stage.replace(dest)
-            sync_dir(root)
-        except Exception:
-            # Leave diagnostics for inspection, never change current.
-            raise
+            os.mkdir(stage.name, mode=0o700, dir_fd=root_stage_fd)
+            try:
+                copy_payload_directory(source, stage, helper,
+                                       destination_parent_fd=root_stage_fd)
+                validate_pinned_install_root(root, root_stage_fd, lock.fileno())
+                ensure(contents(Path(stage.name), helper, dir_fd=root_stage_fd)
+                       == entries, "PAYLOAD_COPY_HASH_MISMATCH")
+                stage_fd = os.open(stage.name, os.O_RDONLY | os.O_DIRECTORY |
+                                   os.O_NOFOLLOW, dir_fd=root_stage_fd)
+                try:
+                    write_new_stage_text(stage_fd, "product-install.json",
+                        json.dumps({"schema": 1, "version": args.version,
+                                    "manifestSha256": manifest_hash,
+                                    "installedAt": datetime.now(timezone.utc).isoformat(),
+                                    "automaticUpdate": False}, sort_keys=True) + "\n",
+                        0o600)
+                    exe_hash = sha256("chatgpt-cef-v2", dir_fd=stage_fd)
+                    helper_hash = sha256(helper)
+                    launcher_text = (
+                        "#!/bin/sh\nset -eu\n"
+                        "BIN=$(dirname \"$(realpath \"$0\")\")/chatgpt-cef-v2\n"
+                        "SANDBOX=$(dirname \"$(realpath \"$0\")\")/chrome-sandbox\n"
+                        f"test \"$(sha256sum \"$BIN\" | cut -d ' ' -f1)\" = {shlex.quote(exe_hash)} || exit 23\n"
+                        f"test \"$(sha256sum \"$SANDBOX\" | cut -d ' ' -f1)\" = {shlex.quote(helper_hash)} || exit 24\n"
+                        "test \"$(stat -Lc '%u:%a' \"$SANDBOX\")\" = 0:4755 || exit 25\n"
+                        "exec \"$BIN\" \"$@\"\n")
+                    write_new_stage_text(stage_fd, "launch.sh", launcher_text, 0o700)
+                finally:
+                    os.close(stage_fd)
+                sync_payload(Path(stage.name), dir_fd=root_stage_fd)
+                validate_pinned_install_root(root, root_stage_fd, lock.fileno())
+                os.rename(stage.name, dest.name, src_dir_fd=root_stage_fd,
+                          dst_dir_fd=root_stage_fd)
+                os.fsync(root_stage_fd)
+            except Exception:
+                # Keep diagnostic stage in the original locked root only.
+                raise
+        finally:
+            os.close(root_stage_fd)
         pending.symlink_to(stem)
         sync_dir(root)
         moved = False

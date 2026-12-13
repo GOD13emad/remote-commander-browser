@@ -275,6 +275,64 @@ class TestTransactionalLinux(unittest.TestCase):
                 module.contents(source, TRUSTED.resolve())
         self.assertTrue(swapped, "MANIFEST_RACE_HOOK_NOT_EXERCISED")
 
+    def test_postlock_replaced_directory_cannot_forge_installer_lock(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("root_lock_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.open_pinned_install_root
+        detached = self.tmp / "previous-locked-root"
+        triggered = []
+        def replace_root_with_owned_directory(root, lock_fd):
+            root.rename(detached)
+            root.mkdir(mode=0o700)
+            (root / ".swap.lock").write_bytes(b"forged same-user lock")
+            triggered.append(True)
+            return original(root, lock_fd)
+        with mock.patch.object(module, "open_pinned_install_root",
+                               side_effect=replace_root_with_owned_directory):
+            with self.assertRaisesRegex(module.InstallError,
+                                        "LOCKED_INSTALL_ROOT_REPLACED"):
+                module.install(Namespace(source=str(self.old),
+                    install_root=str(self.app), trusted_sandbox=str(TRUSTED),
+                    version="0.8.1", fault="None", qa_canary=False))
+        self.assertEqual(triggered, [True])
+        self.assertTrue(detached.is_dir())
+        self.assertEqual(sorted(p.name for p in self.app.iterdir()),
+                         [".swap.lock"])
+        self.assertFalse(list(self.app.glob(".stage-*")))
+
+    def test_postlock_root_swap_never_writes_external_stage(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("root_swap_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.copy_payload_directory
+        moved = self.tmp / "detached-owner-root"
+        triggered = []
+        with tempfile.TemporaryDirectory(prefix="rc-root-swap-outside-") as outside:
+            external = Path(outside) / "target"
+            external.mkdir()
+            def swap_before_copy(source, stage, helper, **kwargs):
+                self.app.rename(moved)
+                (external / stage.name).mkdir()
+                self.app.symlink_to(external, target_is_directory=True)
+                triggered.append(True)
+                return original(source, stage, helper, **kwargs)
+            with mock.patch.object(module, "copy_payload_directory",
+                                   side_effect=swap_before_copy):
+                with self.assertRaises((module.InstallError, OSError)):
+                    module.install(Namespace(source=str(self.old),
+                        install_root=str(self.app), trusted_sandbox=str(TRUSTED),
+                        version="0.8.1", fault="None", qa_canary=False))
+            self.assertEqual(triggered, [True])
+            outside_files = [f for f in external.rglob("*") if f.is_file()]
+            self.assertEqual(outside_files, [],
+                             "WRITE_ESCAPED_AFTER_ROOT_PARENT_SWAP")
+            self.assertTrue(moved.is_dir())
+
     def test_parent_directory_swap_never_stages_external_contents(self):
         from argparse import Namespace
         from unittest import mock
