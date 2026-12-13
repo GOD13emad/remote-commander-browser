@@ -184,6 +184,39 @@ class TestTransactionalLinux(unittest.TestCase):
         x=self.invoke(source=self.new)
         self.assertEqual(x.returncode,2)
         self.assertIn("PAYLOAD_SYMLINK_REFUSED",x.stderr)
+    def test_late_payload_symlink_never_copies_external_bytes(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_copy_boundary", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        payload = self.new / "payload.txt"
+        payload.write_bytes(b"ordinary")
+        outside = self.tmp / "outside.txt"
+        sentinel = b"synthetic-private-fixture"
+        outside.write_bytes(sentinel)
+        original = Path.is_symlink
+        swapped = False
+        def intercept(path):
+            nonlocal swapped
+            result = original(path)
+            if path == payload and not swapped and list(self.app.glob(".stage-*")):
+                swapped = True
+                payload.unlink()
+                payload.symlink_to(outside)
+            return result
+        with mock.patch.object(Path, "is_symlink", new=intercept):
+            with self.assertRaises((module.InstallError, OSError)):
+                module.install(Namespace(source=str(self.new), install_root=str(self.app),
+                    trusted_sandbox=str(TRUSTED), version="0.8.1", fault="None"))
+        self.assertTrue(swapped)
+        for stage in self.app.glob(".stage-*"):
+            staged = stage / "payload.txt"
+            if staged.is_file() and not staged.is_symlink():
+                self.assertNotEqual(staged.read_bytes(), sentinel)
+        self.assertEqual(outside.read_bytes(), sentinel)
+        self.assertFalse(os.path.lexists(self.app / "current"))
+
     def test_concurrent_install_lock_rejected(self):
         import fcntl
         self.app.mkdir()

@@ -201,6 +201,29 @@ def contents(src: Path, helper: Path):
 
 
 
+def copy_payload_file(source, destination):
+    """Copy only a bounded regular file; never follow a late leaf symlink."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(source, flags), "rb") as src:
+        info = os.fstat(src.fileno())
+        ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
+        limit = 4_000_000_000
+        ensure(info.st_size < limit, "PAYLOAD_FILE_TOO_LARGE")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(destination, flags, 0o600), "wb") as dst:
+            total = 0
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                total += len(chunk)
+                ensure(total < limit, "PAYLOAD_FILE_TOO_LARGE")
+                dst.write(chunk)
+            dst.flush()
+            # Preserve ordinary executable permissions and times, not
+            # set-ID bits or security-related extended attributes.
+            os.fchmod(dst.fileno(), stat.S_IMODE(info.st_mode) & 0o777)
+            os.utime(dst.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+    return destination
+
+
 def owned_version_directory(root: Path, target: str) -> bool:
     """Recognize an installer-created local version; not publisher authentication."""
     match = re.fullmatch(
@@ -406,9 +429,10 @@ def install(args):
                 if part.name == "chrome-sandbox":
                     (stage / "chrome-sandbox").symlink_to(helper)
                 elif part.is_file() and not part.is_symlink():
-                    shutil.copy2(part, stage / part.name)
+                    copy_payload_file(part, stage / part.name)
                 elif part.is_dir() and not part.is_symlink():
-                    shutil.copytree(part, stage / part.name, symlinks=True)
+                    shutil.copytree(part, stage / part.name, symlinks=True,
+                                    copy_function=copy_payload_file)
                 else:
                     raise InstallError("PAYLOAD_BAD_TOP_LEVEL_TYPE")
             ensure(contents(stage, helper) == entries, "PAYLOAD_COPY_HASH_MISMATCH")
