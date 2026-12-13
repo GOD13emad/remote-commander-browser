@@ -62,22 +62,27 @@ def sync_dir(path: Path):
 
 
 def sync_payload(root: Path):
-    """Flush every staged regular file, then directories bottom-up before activation."""
-    dirs = []
-    for location, _, filenames in os.walk(root, followlinks=False):
-        directory = Path(location)
-        dirs.append(directory)
+    """Sync staged files using held directory fds, never a reopened pathname.
+
+    Do not follow symlinks or allow a late FIFO/device substitution to block
+    an installer before the version-pointer transaction.
+    """
+    for _, _, filenames, directory_fd in os.fwalk(
+            root, topdown=False, follow_symlinks=False):
         for name in filenames:
-            path = directory / name
-            if path.is_symlink():
+            entry = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            if stat.S_ISLNK(entry.st_mode):
+                # The validated root-owned chrome-sandbox alias is intentional.
                 continue
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=directory_fd)
             try:
+                ensure(stat.S_ISREG(os.fstat(fd).st_mode),
+                       "PAYLOAD_NOT_REGULAR_FILE")
                 os.fsync(fd)
             finally:
                 os.close(fd)
-    for directory in reversed(dirs):
-        sync_dir(directory)
+        os.fsync(directory_fd)
 
 
 
