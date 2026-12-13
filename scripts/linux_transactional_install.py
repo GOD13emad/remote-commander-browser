@@ -158,7 +158,7 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
         # Reject unsafe or oversized logs, never echo raw private diagnostics.
         log_path = profile / "chrome_debug.log"
         if os.path.lexists(log_path):
-            fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as log_file:
                 info = os.fstat(log_file.fileno())
                 ensure(stat.S_ISREG(info.st_mode) and info.st_size <= 8 * 1024 * 1024,

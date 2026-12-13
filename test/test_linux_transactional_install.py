@@ -481,6 +481,36 @@ raise SystemExit(99)
         self.assertIn("QA_CANARY_TIMEOUT",bad.stderr)
         self.assertEqual(old,self.target())
         self.assertEqual(len(list(self.app.glob(".qa-canary-*"))),0)
+    def test_qa_canary_fifo_log_rejected_and_rollback(self):
+        from argparse import Namespace
+        from unittest import mock
+        self.good(self.invoke(version="0.8.1"))
+        old = self.target()
+        exe = self.new / "chatgpt-cef-v2"
+        exe.write_text('#!/bin/sh\n'
+                       'mkfifo "$HOME/chrome_debug.log" || exit 91\n'
+                       'printf "CGWA_SELFTEST PASS\\nCGWA_LAST_TAB_SELFTEST PASS\\nCGWA_UI_TAB_CLOSE_SELFTEST PASS\\n" >&2\n')
+        exe.chmod(0o700)
+        spec = importlib.util.spec_from_file_location("txn_log_boundary", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        real_open = os.open
+        observed = []
+        def safe_probe(path, flags, *args, **kwargs):
+            if not isinstance(path, int) and Path(path).name == "chrome_debug.log":
+                observed.append(bool(flags & os.O_NONBLOCK))
+                if not observed[-1]:
+                    raise AssertionError("BLOCKING_CANARY_LOG_OPEN")
+            return real_open(path, flags, *args, **kwargs)
+        with mock.patch("os.open", side_effect=safe_probe):
+            with self.assertRaisesRegex(module.InstallError, "QA_CANARY_LOG_UNAVAILABLE"):
+                module.install(Namespace(source=str(self.new), install_root=str(self.app),
+                    trusted_sandbox=str(TRUSTED), version="0.8.2", fault="None",
+                    qa_canary=True, qa_canary_timeout=3))
+        self.assertEqual(observed, [True])
+        self.assertEqual(self.target(), old)
+        self.assertFalse(list(self.app.glob(".qa-canary-*")))
+
     def test_qa_canary_rejects_external_payload_before_staging(self):
         # A valid-looking payload outside the fixture must not be executed.
         with tempfile.TemporaryDirectory(prefix="rc-qa-external-") as outside:
