@@ -187,7 +187,8 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
                        not (launcher_info.st_mode & 0o6022),
                        "QA_CANARY_UNSAFE_LAUNCHER")
                 cmd[0] = f"/proc/self/fd/{launcher_fd}"
-                child = subprocess.Popen(cmd, executable=cmd[0],
+                child = subprocess.Popen(
+                    cmd, executable=f"/proc/self/fd/{launcher_fd}",
                     pass_fds=(launcher_fd, root_fd), cwd=profile_bound, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True)
