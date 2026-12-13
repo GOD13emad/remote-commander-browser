@@ -234,27 +234,76 @@ def contents(src: Path, helper: Path):
 
 
 
-def copy_payload_file(source, destination):
-    """Copy only a bounded regular file; never follow a late leaf symlink."""
+def copy_payload_file(source, destination, *, source_dir_fd=None, dest_dir_fd=None):
+    """Copy only regular contents through pinned parent directory descriptors."""
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-    with os.fdopen(os.open(source, flags), "rb") as src:
+    with os.fdopen(os.open(source, flags, dir_fd=source_dir_fd), "rb") as src:
         info = os.fstat(src.fileno())
         ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
         limit = 4_000_000_000
         ensure(info.st_size < limit, "PAYLOAD_FILE_TOO_LARGE")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        with os.fdopen(os.open(destination, flags, 0o600), "wb") as dst:
+        with os.fdopen(os.open(destination, flags, 0o600, dir_fd=dest_dir_fd), "wb") as dst:
             total = 0
             for chunk in iter(lambda: src.read(1024 * 1024), b""):
                 total += len(chunk)
                 ensure(total < limit, "PAYLOAD_FILE_TOO_LARGE")
                 dst.write(chunk)
             dst.flush()
-            # Preserve ordinary executable permissions and times, not
-            # set-ID bits or security-related extended attributes.
+            # Preserve executable bits and timestamps, never set-ID bits.
             os.fchmod(dst.fileno(), stat.S_IMODE(info.st_mode) & 0o777)
             os.utime(dst.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
     return destination
+
+
+def copy_payload_directory(source: Path, stage: Path, helper: Path):
+    """Traverse immutable held directories; refuse a late symlink parent swap.
+
+    Each source child is opened relative to its already checked parent FD.
+    Destination opens use another held FD beneath the private staging root.
+    """
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def walk(source_fd: int, dest_fd: int, top_level: bool):
+        with os.scandir(source_fd) as items:
+            for item in items:
+                name = item.name
+                ensure(name not in (".", "..") and os.sep not in name,
+                       "PAYLOAD_BAD_ENTRY_NAME")
+                entry = os.stat(name, dir_fd=source_fd, follow_symlinks=False)
+                if top_level and name == "chrome-sandbox":
+                    os.symlink(os.fspath(helper), name, dir_fd=dest_fd)
+                elif stat.S_ISREG(entry.st_mode):
+                    copy_payload_file(name, name, source_dir_fd=source_fd,
+                                      dest_dir_fd=dest_fd)
+                elif stat.S_ISDIR(entry.st_mode):
+                    next_source = os.open(name, directory_flags, dir_fd=source_fd)
+                    next_dest = None
+                    try:
+                        info = os.fstat(next_source)
+                        ensure(stat.S_ISDIR(info.st_mode), "PAYLOAD_BAD_DIRECTORY")
+                        os.mkdir(name, mode=0o700, dir_fd=dest_fd)
+                        next_dest = os.open(name, directory_flags, dir_fd=dest_fd)
+                        walk(next_source, next_dest, False)
+                        os.fchmod(next_dest, stat.S_IMODE(info.st_mode) & 0o777)
+                        os.utime(next_dest, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    finally:
+                        if next_dest is not None:
+                            os.close(next_dest)
+                        os.close(next_source)
+                else:
+                    raise InstallError("PAYLOAD_BAD_TOP_LEVEL_TYPE" if top_level
+                                       else "PAYLOAD_UNEXPECTED_ENTRY")
+
+    source_fd = os.open(source, directory_flags)
+    try:
+        stage_fd = os.open(stage, directory_flags)
+        try:
+            walk(source_fd, stage_fd, True)
+        finally:
+            os.close(stage_fd)
+    finally:
+        os.close(source_fd)
 
 
 def owned_version_directory(root: Path, target: str) -> bool:
@@ -458,16 +507,7 @@ def install(args):
             ensure(not os.path.lexists(p), "VERSION_OR_SWAP_PATH_ALREADY_EXISTS")
         stage.mkdir(mode=0o700)
         try:
-            for part in source.iterdir():
-                if part.name == "chrome-sandbox":
-                    (stage / "chrome-sandbox").symlink_to(helper)
-                elif part.is_file() and not part.is_symlink():
-                    copy_payload_file(part, stage / part.name)
-                elif part.is_dir() and not part.is_symlink():
-                    shutil.copytree(part, stage / part.name, symlinks=True,
-                                    copy_function=copy_payload_file)
-                else:
-                    raise InstallError("PAYLOAD_BAD_TOP_LEVEL_TYPE")
+            copy_payload_directory(source, stage, helper)
             ensure(contents(stage, helper) == entries, "PAYLOAD_COPY_HASH_MISMATCH")
             (stage / "product-install.json").write_text(
                 json.dumps({"schema": 1, "version": args.version,

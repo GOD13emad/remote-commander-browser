@@ -240,6 +240,46 @@ class TestTransactionalLinux(unittest.TestCase):
         x=self.invoke(source=self.new)
         self.assertEqual(x.returncode,2)
         self.assertIn("PAYLOAD_SYMLINK_REFUSED",x.stderr)
+    def test_parent_directory_swap_never_stages_external_contents(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_parent_stage", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        nested = self.new / "nested"
+        nested.mkdir()
+        (nested / "legitimate.txt").write_bytes(b"approved-private-fixture")
+        outside = self.tmp / "external-folder"
+        outside.mkdir()
+        sentinel = b"EXTERNAL_PRIVATE_SENTINEL_NEVER_STAGE"
+        (outside / "private.txt").write_bytes(sentinel)
+        original_scandir, original_open = os.scandir, os.open
+        swapped = False
+        def force_swap():
+            nonlocal swapped
+            if not swapped and list(self.app.glob(".stage-*")):
+                parked = self.tmp / "parked-nested"
+                nested.rename(parked)
+                nested.symlink_to(outside, target_is_directory=True)
+                swapped = True
+        def race_scandir(path):
+            if not isinstance(path, int) and os.fspath(path) == os.fspath(nested):
+                force_swap()
+            return original_scandir(path)
+        def race_open(path, flags, *args, **kwargs):
+            if path == "nested" and kwargs.get("dir_fd") is not None:
+                force_swap()
+            return original_open(path, flags, *args, **kwargs)
+        with mock.patch("os.scandir", side_effect=race_scandir), mock.patch(
+                "os.open", side_effect=race_open):
+            with self.assertRaises((module.InstallError, OSError)):
+                module.install(Namespace(source=str(self.new), install_root=str(self.app),
+                    trusted_sandbox=str(TRUSTED), version="0.8.1", fault="None"))
+        self.assertTrue(swapped, "RACE_HOOK_WAS_NOT_EXERCISED")
+        for stage in self.app.glob(".stage-*"):
+            leaked = stage / "nested" / "private.txt"
+            self.assertFalse(leaked.exists(), "EXTERNAL_PAYLOAD_LEAKED_TO_STAGE")
+
     def test_late_payload_symlink_never_copies_external_bytes(self):
         from argparse import Namespace
         from unittest import mock
@@ -251,17 +291,20 @@ class TestTransactionalLinux(unittest.TestCase):
         outside = self.tmp / "outside.txt"
         sentinel = b"synthetic-private-fixture"
         outside.write_bytes(sentinel)
-        original = Path.is_symlink
+        original_open = os.open
         swapped = False
-        def intercept(path):
+        def intercept(path, flags, *args, **kwargs):
             nonlocal swapped
-            result = original(path)
-            if path == payload and not swapped and list(self.app.glob(".stage-*")):
+            # Trigger at the real file-open boundary, not at a removable
+            # Path.is_symlink precheck. Both old and fd-anchored copies use it.
+            if (not swapped and os.fspath(path) in
+                    (os.fspath(payload), "payload.txt") and
+                    list(self.app.glob(".stage-*"))):
                 swapped = True
                 payload.unlink()
                 payload.symlink_to(outside)
-            return result
-        with mock.patch.object(Path, "is_symlink", new=intercept):
+            return original_open(path, flags, *args, **kwargs)
+        with mock.patch("os.open", side_effect=intercept):
             with self.assertRaises((module.InstallError, OSError)):
                 module.install(Namespace(source=str(self.new), install_root=str(self.app),
                     trusted_sandbox=str(TRUSTED), version="0.8.1", fault="None"))
