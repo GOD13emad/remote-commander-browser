@@ -217,20 +217,38 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
 
 
 def contents(src: Path, helper: Path):
+    """Manifest only fd-bound regular files; never follow a replaced parent."""
     entries = []
-    for p in sorted(src.rglob("*")):
-        rel = p.relative_to(src).as_posix()
-        ensure(not p.is_symlink() or (rel == "chrome-sandbox" and
-                                     p.resolve(strict=True) == helper),
-               "PAYLOAD_SYMLINK_REFUSED:" + rel)
-        if p.is_file():
-            ensure(p.stat().st_size < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
-            # The only admitted symlink is the independently selected
-            # sandbox helper; hash that canonical path, not the symlink.
-            entries.append(rel + "|" + sha256(helper if p.is_symlink() else p))
-        else:
-            ensure(p.is_dir(), "PAYLOAD_UNEXPECTED_ENTRY")
-    return entries
+    for location, directories, filenames, parent_fd in os.fwalk(
+            src, topdown=True, follow_symlinks=False):
+        prefix = Path(location).relative_to(src)
+        for name in sorted(set(directories + filenames)):
+            rel = (prefix / name).as_posix()
+            metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if stat.S_ISLNK(metadata.st_mode):
+                # A known root-owned sandbox helper is the sole admitted link.
+                ensure(rel == "chrome-sandbox" and
+                       Path(os.path.realpath(os.path.join(location, name))) == helper,
+                       "PAYLOAD_SYMLINK_REFUSED:" + rel)
+                entries.append(rel + "|" + sha256(helper))
+                continue
+            if stat.S_ISDIR(metadata.st_mode):
+                ensure(rel != "chrome-sandbox", "PAYLOAD_UNEXPECTED_ENTRY")
+                continue
+            ensure(stat.S_ISREG(metadata.st_mode), "PAYLOAD_UNEXPECTED_ENTRY")
+            digest = hashlib.sha256()
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW |
+                                   os.O_NONBLOCK, dir_fd=parent_fd), "rb") as f:
+                info = os.fstat(f.fileno())
+                ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
+                ensure(info.st_size < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
+                total = 0
+                for block in iter(lambda: f.read(1024 * 1024), b""):
+                    total += len(block)
+                    ensure(total < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
+                    digest.update(block)
+            entries.append(rel + "|" + digest.hexdigest())
+    return sorted(entries)
 
 
 

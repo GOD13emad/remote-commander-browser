@@ -240,6 +240,41 @@ class TestTransactionalLinux(unittest.TestCase):
         x=self.invoke(source=self.new)
         self.assertEqual(x.returncode,2)
         self.assertIn("PAYLOAD_SYMLINK_REFUSED",x.stderr)
+    def test_manifest_parent_swap_never_hashes_external_contents(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_manifest_parent", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        source = self.new
+        nested = source / "nested-manifest"
+        nested.mkdir()
+        (nested / "record.txt").write_bytes(b"approved")
+        outside = self.tmp / "unapproved-private-data"
+        outside.mkdir()
+        (outside / "record.txt").write_bytes(b"UNAPPROVED_PRIVATE_SENTINEL")
+        original_link, original_stat = Path.is_symlink, os.stat
+        swapped = False
+        def swap_now():
+            nonlocal swapped
+            if not swapped:
+                nested.rename(self.tmp / "detached-manifest")
+                nested.symlink_to(outside, target_is_directory=True)
+                swapped = True
+        def intercepted_link(path):
+            result = original_link(path)
+            if path == nested:
+                swap_now()
+            return result
+        def intercepted_stat(path, *args, **kwargs):
+            if path == "nested-manifest" and kwargs.get("dir_fd") is not None:
+                swap_now()
+            return original_stat(path, *args, **kwargs)
+        with mock.patch.object(Path, "is_symlink", new=intercepted_link), mock.patch(
+                "os.stat", side_effect=intercepted_stat):
+            with self.assertRaises((module.InstallError, OSError)):
+                module.contents(source, TRUSTED.resolve())
+        self.assertTrue(swapped, "MANIFEST_RACE_HOOK_NOT_EXERCISED")
+
     def test_parent_directory_swap_never_stages_external_contents(self):
         from argparse import Namespace
         from unittest import mock
