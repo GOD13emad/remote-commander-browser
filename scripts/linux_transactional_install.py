@@ -135,8 +135,6 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
     ensure(dest.parent == root and not root.is_symlink() and not dest.is_symlink(),
            "QA_CANARY_UNSAFE_DIRECTORY")
     profile = root / (".qa-canary-" + swap_id)
-    ensure(not os.path.lexists(profile), "QA_CANARY_PROFILE_ALREADY_EXISTS")
-    profile.mkdir(mode=0o700)
     env = {"PATH": "/usr/bin:/bin", "HOME": str(profile), "LANG": "C",
            "XDG_CONFIG_HOME": str(profile / "config"),
            "XDG_CACHE_HOME": str(profile / "cache"),
@@ -145,11 +143,27 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
            "--shutdown-self-test", "--host-resolver-rules=MAP * ~NOTFOUND",
            "--cgwa-profile-dir=" + str(profile)]
     child = None
+    # Existing pinned directory, not a pathname that can be replaced after
+    # the QA profile is created. Python uses fd-safe rmtree on this platform.
+    ensure(shutil.rmtree.avoids_symlink_attacks, "QA_CANARY_UNSAFE_RMTREE")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        held = os.fstat(root_fd)
+        named = os.stat(root, follow_symlinks=False)
+        ensure(stat.S_ISDIR(held.st_mode) and held.st_uid == os.getuid() and
+               not (held.st_mode & 0o022) and
+               (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino),
+               "QA_CANARY_UNSAFE_DIRECTORY")
+        os.mkdir(profile.name, mode=0o700, dir_fd=root_fd)
+    except BaseException:
+        os.close(root_fd)
+        raise
     try:
         # Open the candidate directory and launcher without following leaf
         # symlinks. Execute the same checked inode, not a reopened pathname.
         # This is owner-invoked fixture QA, not a sandbox for hostile code.
-        directory_fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory_fd = os.open(dest.name, os.O_RDONLY | os.O_DIRECTORY |
+                               os.O_NOFOLLOW, dir_fd=root_fd)
         try:
             directory_info = os.fstat(directory_fd)
             ensure(directory_info.st_uid == os.getuid() and
@@ -208,19 +222,26 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
                    "QA_CANARY_LOG_UNAVAILABLE")
             ensure(not fatal.search(log_data), "QA_CANARY_FATAL_LOG")
     finally:
-        if child is not None:
-            # The launcher may exit while descendants in its isolated session live on.
-            # Always terminate our newly created process group, including success.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait(timeout=5)
-            for stream in (child.stdout, child.stderr):
-                if stream is not None:
-                    stream.close()
-        shutil.rmtree(profile)
-        sync_dir(root)
+        try:
+            if child is not None:
+                # Terminate the isolated process group even after success.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=5)
+                for stream in (child.stdout, child.stderr):
+                    if stream is not None:
+                        stream.close()
+            # Never resolve root/profile by name for recursive cleanup: this
+            # exact fd still references the original owner-validated inode.
+            # Python 3.10 lacks rmtree(dir_fd=...), added in 3.11. Linux
+            # /proc/self/fd pins the parent inode and preserves stdlib's
+            # symlink-resistant fd walker without a custom recursive deleter.
+            shutil.rmtree(f"/proc/self/fd/{root_fd}/{profile.name}")
+            os.fsync(root_fd)
+        finally:
+            os.close(root_fd)
 
 
 def contents(src: Path, helper: Path, *, dir_fd: int | None = None):

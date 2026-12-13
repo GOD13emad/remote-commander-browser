@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """QA-only fatal diagnostics regression on exact PR #128 source; no trusted SUID fixture."""
 import importlib.util
+import os
+from unittest import mock
 from pathlib import Path
 import tempfile
 import unittest
@@ -102,6 +104,44 @@ class FatalDiagnostics(unittest.TestCase):
                     mod.qa_canary_check(root, dest, "oversized-" + channel, 5)
                 self.assertFalse(
                     (root / (".qa-canary-oversized-" + channel)).exists())
+
+    def test_qa_cleanup_never_deletes_outside_swapped_root(self):
+        spec = importlib.util.spec_from_file_location("qa_cleanup_guard", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory(prefix="qa-root-owned-") as owned, \
+                tempfile.TemporaryDirectory(prefix="qa-outside-owned-") as external:
+            case = Path(owned)
+            root = case / "app"
+            root.mkdir(mode=0o700)
+            candidate = root / "candidate"
+            candidate.mkdir(mode=0o700)
+            outside = Path(external) / "target"
+            outside.mkdir(mode=0o700)
+            swap_id = "qa-root-swap-negative"
+            name = ".qa-canary-" + swap_id
+            outside_profile = outside / name
+            outside_profile.mkdir(mode=0o700)
+            sentinel = outside_profile / "synthetic-test-only-sentinel.txt"
+            sentinel.write_text("DO_NOT_DELETE_EXTERNAL_FIXTURE")
+            original_open = os.open
+            swapped = []
+            def intercept(path, flags, *args, **kwargs):
+                is_candidate = (Path(path) == candidate or
+                    (path == candidate.name and kwargs.get("dir_fd") is not None))
+                if is_candidate and not swapped:
+                    root.rename(case / "detached-app")
+                    root.symlink_to(outside, target_is_directory=True)
+                    swapped.append(True)
+                return original_open(path, flags, *args, **kwargs)
+            with mock.patch("os.open", side_effect=intercept):
+                with self.assertRaises((OSError, mod.InstallError)):
+                    mod.qa_canary_check(root, candidate, swap_id, 1)
+            self.assertEqual(swapped, [True])
+            self.assertTrue(sentinel.is_file(),
+                            "QA_CLEANUP_DELETED_EXTERNAL_SENTINEL")
+            self.assertFalse((case / "detached-app" / name).exists(),
+                             "QA_CLEANUP_LEFT_ORIGINAL_PROFILE")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
