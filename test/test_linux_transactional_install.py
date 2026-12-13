@@ -520,5 +520,57 @@ raise SystemExit(99)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn("v1",p.stdout)
         self.assertNotIn("auto_update",launcher.read_text())
+class TestHashInputBoundary(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("txn_hash_boundary", SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def test_fifo_refused_without_blocking(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo = Path(d) / "fifo"
+            os.mkfifo(fifo)
+            code = ("import runpy,sys,pathlib; "
+                    "m=runpy.run_path(sys.argv[1]); "
+                    "m['sha256'](pathlib.Path(sys.argv[2]))")
+            result = subprocess.run([sys.executable, "-c", code,
+                                     str(SCRIPT), str(fifo)],
+                                    capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PAYLOAD_NOT_REGULAR_FILE", result.stderr)
+
+    def test_hash_rejects_unapproved_symlink(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            original = root / "original"
+            original.write_bytes(b"fixture")
+            alias = root / "alias"
+            alias.symlink_to(original)
+            with self.assertRaises(OSError):
+                self.mod.sha256(alias)
+
+    def test_hash_regular_file_and_approved_helper_alias(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            helper = root / "helper"
+            helper.write_bytes(b"fixture")
+            src = root / "payload"
+            src.mkdir()
+            (src / "chrome-sandbox").symlink_to(helper)
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            self.assertEqual(self.mod.sha256(helper), digest)
+            self.assertEqual(self.mod.contents(src, helper),
+                             ["chrome-sandbox|" + digest])
+
+    def test_hash_rejects_oversized_sparse_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "sparse"
+            with p.open("wb") as f:
+                f.truncate(4_000_000_000)
+            with self.assertRaisesRegex(self.mod.InstallError,
+                                        "PAYLOAD_FILE_TOO_LARGE"):
+                self.mod.sha256(p)
+
 if __name__=="__main__":
     unittest.main(verbosity=2)

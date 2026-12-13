@@ -36,9 +36,18 @@ def ensure(condition: bool, code: str):
 
 
 def sha256(p: Path) -> str:
+    """Hash a bounded regular file without following a leaf symlink or FIFO."""
     h = hashlib.sha256()
-    with p.open("rb") as f:
+    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
+        limit = 4_000_000_000
+        ensure(info.st_size < limit, "PAYLOAD_FILE_TOO_LARGE")
+        total = 0
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            total += len(chunk)
+            ensure(total < limit, "PAYLOAD_FILE_TOO_LARGE")
             h.update(chunk)
     return h.hexdigest()
 
@@ -183,7 +192,9 @@ def contents(src: Path, helper: Path):
                "PAYLOAD_SYMLINK_REFUSED:" + rel)
         if p.is_file():
             ensure(p.stat().st_size < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
-            entries.append(rel + "|" + sha256(p))
+            # The only admitted symlink is the independently selected
+            # sandbox helper; hash that canonical path, not the symlink.
+            entries.append(rel + "|" + sha256(helper if p.is_symlink() else p))
         else:
             ensure(p.is_dir(), "PAYLOAD_UNEXPECTED_ENTRY")
     return entries
@@ -298,7 +309,12 @@ def install(args):
     ensure((source / "chatgpt-cef-v2").is_file() and
            os.access(source / "chatgpt-cef-v2", os.X_OK), "BROWSER_EXE_MISSING")
     ensure((source / "chrome-sandbox").is_file(), "BROWSER_SANDBOX_MISSING")
-    ensure(sha256(source / "chrome-sandbox") == sha256(helper),
+    sandbox_payload = source / "chrome-sandbox"
+    if sandbox_payload.is_symlink():
+        ensure(sandbox_payload.resolve(strict=True) == helper,
+               "SANDBOX_PAYLOAD_HASH_MISMATCH")
+        sandbox_payload = helper
+    ensure(sha256(sandbox_payload) == sha256(helper),
            "SANDBOX_PAYLOAD_HASH_MISMATCH")
     hs = helper.stat()
     ensure(hs.st_uid == 0 and stat.S_IMODE(hs.st_mode) == 0o4755 and
@@ -378,7 +394,7 @@ def install(args):
                 elif part.is_file() and not part.is_symlink():
                     shutil.copy2(part, stage / part.name)
                 elif part.is_dir() and not part.is_symlink():
-                    shutil.copytree(part, stage / part.name, symlinks=False)
+                    shutil.copytree(part, stage / part.name, symlinks=True)
                 else:
                     raise InstallError("PAYLOAD_BAD_TOP_LEVEL_TYPE")
             ensure(contents(stage, helper) == entries, "PAYLOAD_COPY_HASH_MISMATCH")
