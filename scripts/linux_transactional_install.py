@@ -457,6 +457,35 @@ def write_new_stage_text(stage_fd: int, name: str, contents: str, mode: int):
         os.fchmod(f.fileno(), mode)
 
 
+def locked_symlink(root: Path, lock_fd: int, target: str, name: str):
+    """Create a pointer only under the inode that owns the live flock."""
+    fd = open_pinned_install_root(root, lock_fd)
+    try:
+        ensure(isinstance(name, str) and
+               re.fullmatch(r"[A-Za-z0-9._-]{1,120}", name) and
+               name not in (".", ".."), "UNSAFE_POINTER_NAME")
+        os.symlink(target, name, dir_fd=fd)
+        os.fsync(fd)
+        validate_pinned_install_root(root, fd, lock_fd)
+    finally:
+        os.close(fd)
+
+
+def locked_replace(root: Path, lock_fd: int, source: str, target: str):
+    """Atomically replace a pointer within one held, no-follow directory."""
+    fd = open_pinned_install_root(root, lock_fd)
+    try:
+        for name in (source, target):
+            ensure(isinstance(name, str) and
+                   re.fullmatch(r"[A-Za-z0-9._-]{1,120}", name) and
+                   name not in (".", ".."), "UNSAFE_POINTER_NAME")
+        os.rename(source, target, src_dir_fd=fd, dst_dir_fd=fd)
+        os.fsync(fd)
+        validate_pinned_install_root(root, fd, lock_fd)
+    finally:
+        os.close(fd)
+
+
 def install(args):
     # Bound attacker-controlled version length before regex or filesystem work.
     ensure(isinstance(args.version, str) and 1 <= len(args.version) <= 64 and
@@ -559,8 +588,7 @@ def install(args):
                 for target in (pending_target, old_target):
                     ensure(owned_version_directory(root, target),
                            "INTERRUPTED_SWAP_INVALID_TARGET")
-                recovered.replace(current)
-                sync_dir(root)
+                locked_replace(root, lock.fileno(), recovered.name, current.name)
         previous = None
         if os.path.lexists(current):
             ensure(current.is_symlink(), "CURRENT_NOT_SYMLINK")
@@ -622,20 +650,17 @@ def install(args):
                 raise
         finally:
             os.close(root_stage_fd)
-        pending.symlink_to(stem)
-        sync_dir(root)
+        locked_symlink(root, lock.fileno(), stem, pending.name)
         moved = False
         try:
             if previous:
                 # Preserve the previous pointer as a separate validated alias;
                 # never remove the live current link before the atomic replacement.
-                rollback.symlink_to(previous)
-                sync_dir(root)
+                locked_symlink(root, lock.fileno(), previous, rollback.name)
                 moved = True
             if args.fault == "AfterBaselineMove":
                 raise InstallError("QA_FAULT_AFTER_BASELINE_MOVE")
-            pending.replace(current)
-            sync_dir(root)
+            locked_replace(root, lock.fileno(), pending.name, current.name)
             if args.fault == "AfterCandidateMove":
                 raise InstallError("QA_FAULT_AFTER_CANDIDATE_MOVE")
             if getattr(args, "qa_canary", False):
@@ -647,16 +672,17 @@ def install(args):
             if moved:
                 # Rollback must be one atomic replacement as well. Never move
                 # current away first: that would expose a missing-current gap.
-                rollback.replace(current)
-                sync_dir(root)
+                locked_replace(root, lock.fileno(), rollback.name, current.name)
             elif os.path.lexists(current) and current.is_symlink() and os.readlink(current) == stem:
                 # Initial installation has no prior version to restore.
-                current.replace(failed)
-                sync_dir(root)
+                locked_replace(root, lock.fileno(), current.name, failed.name)
             ensure(previous is None or
                    (current.is_symlink() and os.readlink(current) == previous),
                    "ROLLBACK_UNRESOLVED")
             raise InstallError("SWAP_ABORTED_AND_BASELINE_PRESERVED:" + str(exc)) from exc
+        # A concurrent rename after a pointer operation must not report PASS.
+        checked_fd = open_pinned_install_root(root, lock.fileno())
+        os.close(checked_fd)
         return {"status": "PASS", "version": args.version,
                 "current": stem, "previous": previous, "manifestSha256": manifest_hash,
                 "browserSha256": exe_hash, "automaticUpdate": False}

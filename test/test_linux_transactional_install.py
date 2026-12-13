@@ -303,6 +303,34 @@ class TestTransactionalLinux(unittest.TestCase):
                          [".swap.lock"])
         self.assertFalse(list(self.app.glob(".stage-*")))
 
+    def test_pending_pointer_root_swap_never_writes_outside(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("pending_swap_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = os.symlink
+        detached = self.tmp / "detached-pointer-root"
+        triggered = []
+        with tempfile.TemporaryDirectory(prefix="rc-pointer-external-") as outside:
+            external = Path(outside) / "target"
+            external.mkdir()
+            def swap_during_pending(target, link_name, *args, **kwargs):
+                if Path(link_name).name.startswith("current.pending-") and not triggered:
+                    self.app.rename(detached)
+                    original(external, self.app, target_is_directory=True)
+                    triggered.append(True)
+                return original(target, link_name, *args, **kwargs)
+            with mock.patch("os.symlink", side_effect=swap_during_pending):
+                with self.assertRaises((module.InstallError, OSError)):
+                    module.install(Namespace(source=str(self.old),
+                        install_root=str(self.app), trusted_sandbox=str(TRUSTED),
+                        version="0.8.1", fault="None", qa_canary=False))
+            self.assertEqual(triggered, [True])
+            self.assertEqual(list(external.iterdir()), [],
+                             "POINTER_WRITE_ESCAPED_AFTER_ROOT_SWAP")
+            self.assertTrue(detached.is_dir())
+
     def test_postlock_root_swap_never_writes_external_stage(self):
         from argparse import Namespace
         from unittest import mock
@@ -435,7 +463,8 @@ class TestTransactionalLinux(unittest.TestCase):
         self.assertEqual(protected.read_text(),"never change")
     def test_live_pointer_never_removed_prior_to_atomic_promotion(self):
         source=SCRIPT.read_text()
-        self.assertIn("rollback.symlink_to(previous)", source)
+        self.assertIn("locked_symlink(root, lock.fileno(), previous, rollback.name)", source)
+        self.assertIn("locked_replace(root, lock.fileno(), rollback.name, current.name)", source)
         self.assertNotIn("current.replace(rollback)", source)
         self.good(self.invoke(version="0.8.1"))
         old=self.target()
@@ -534,15 +563,15 @@ script=Path(os.environ["RC_QA_SCRIPT"])
 spec=importlib.util.spec_from_file_location("qa_installer", script)
 module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-real_replace=Path.replace
-def intercepted(self,target):
-    if self.name.startswith("current.pending-") and Path(target).name=="current":
+real_rename=os.rename
+def intercepted(source,target,*args,**kwargs):
+    if Path(source).name.startswith("current.pending-") and Path(target).name=="current":
         if os.environ["RC_QA_MODE"]=="before":
             os._exit(72)
-        result=real_replace(self,target)
+        result=real_rename(source,target,*args,**kwargs)
         os._exit(73)
-    return real_replace(self,target)
-Path.replace=intercepted
+    return real_rename(source,target,*args,**kwargs)
+os.rename=intercepted
 module.install(Namespace(source=os.environ["RC_QA_SOURCE"],
     install_root=os.environ["RC_QA_ROOT"],
     trusted_sandbox=os.environ["RC_QA_HELPER"], version="0.8.2", fault="None"))
@@ -583,13 +612,13 @@ raise SystemExit(99)
         module=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         observed=[]
-        real_replace=Path.replace
-        def instrument(self_,target):
-            if self_.name.startswith("current.rollback-") and Path(target).name=="current":
+        real_rename=os.rename
+        def instrument(source,target,*args,**kwargs):
+            if Path(source).name.startswith("current.rollback-") and Path(target).name=="current":
                 observed.append((self.app/"current").is_symlink())
                 observed.append(os.readlink(self.app/"current")!=original)
-            return real_replace(self_,target)
-        with mock.patch.object(Path,"replace",new=instrument):
+            return real_rename(source,target,*args,**kwargs)
+        with mock.patch("os.rename",side_effect=instrument):
             with self.assertRaises(module.InstallError) as ctx:
                 module.install(Namespace(source=str(self.new),install_root=str(self.app),
                     trusted_sandbox=str(TRUSTED),version="0.8.2",fault="AfterCandidateMove"))
