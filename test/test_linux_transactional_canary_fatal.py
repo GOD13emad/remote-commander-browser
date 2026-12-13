@@ -105,6 +105,48 @@ class FatalDiagnostics(unittest.TestCase):
                 self.assertFalse(
                     (root / (".qa-canary-oversized-" + channel)).exists())
 
+    def test_canary_spawn_profile_cannot_escape_swapped_root(self):
+        spec = importlib.util.spec_from_file_location("qa_profile_fd_guard", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory(prefix="qa-spawn-owned-") as owned, \
+                tempfile.TemporaryDirectory(prefix="qa-spawn-outside-") as external:
+            case = Path(owned)
+            root = case / "app"
+            root.mkdir(mode=0o700)
+            candidate = root / "candidate"
+            candidate.mkdir(mode=0o700)
+            launcher = candidate / "launch.sh"
+            launcher.write_text(
+                "#!/bin/sh\n"
+                "printf 'synthetic' > \"$HOME/QA_EXTERNAL_MARKER\"\n"
+                "printf 'CGWA_SELFTEST PASS\\nCGWA_LAST_TAB_SELFTEST PASS\\n"
+                "CGWA_UI_TAB_CLOSE_SELFTEST PASS\\n' >&2\n"
+                "exit 0\n")
+            launcher.chmod(0o700)
+            outside = Path(external) / "target"
+            outside.mkdir(mode=0o700)
+            name = ".qa-canary-profile-escape"
+            outside_profile = outside / name
+            outside_profile.mkdir(mode=0o700)
+            sentinel = outside_profile / "do-not-overwrite-sentinel.txt"
+            sentinel.write_text("DO_NOT_MODIFY")
+            original_open = os.open
+            swapped = []
+            def intercept(path, flags, *args, **kwargs):
+                if path == candidate.name and kwargs.get("dir_fd") is not None and not swapped:
+                    root.rename(case / "detached-app")
+                    root.symlink_to(outside, target_is_directory=True)
+                    swapped.append(True)
+                return original_open(path, flags, *args, **kwargs)
+            with mock.patch("os.open", side_effect=intercept):
+                mod.qa_canary_check(root, candidate, "profile-escape", 3)
+            self.assertEqual(swapped, [True])
+            self.assertFalse((outside_profile / "QA_EXTERNAL_MARKER").exists(),
+                "QA_CANARY_CHILD_WROTE_OUTSIDE_PINNED_ROOT")
+            self.assertEqual(sentinel.read_text(), "DO_NOT_MODIFY")
+            self.assertFalse((case / "detached-app" / name).exists())
+
     def test_qa_cleanup_never_deletes_outside_swapped_root(self):
         spec = importlib.util.spec_from_file_location("qa_cleanup_guard", SCRIPT)
         mod = importlib.util.module_from_spec(spec)

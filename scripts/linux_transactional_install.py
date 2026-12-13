@@ -155,6 +155,14 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
                (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino),
                "QA_CANARY_UNSAFE_DIRECTORY")
         os.mkdir(profile.name, mode=0o700, dir_fd=root_fd)
+        # Bind every child-visible profile path to this held owner directory,
+        # never to the replaceable lexical root. The child inherits root_fd.
+        profile_bound = Path(f"/proc/self/fd/{root_fd}") / profile.name
+        env.update({"HOME": str(profile_bound),
+                    "XDG_CONFIG_HOME": str(profile_bound / "config"),
+                    "XDG_CACHE_HOME": str(profile_bound / "cache"),
+                    "XDG_DATA_HOME": str(profile_bound / "data")})
+        cmd[-1] = "--cgwa-profile-dir=" + str(profile_bound)
     except BaseException:
         os.close(root_fd)
         raise
@@ -178,8 +186,9 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
                        launcher_info.st_mode & stat.S_IXUSR and
                        not (launcher_info.st_mode & 0o6022),
                        "QA_CANARY_UNSAFE_LAUNCHER")
-                child = subprocess.Popen(cmd, executable=f"/proc/self/fd/{launcher_fd}",
-                    pass_fds=(launcher_fd,), cwd=profile, env=env,
+                cmd[0] = f"/proc/self/fd/{launcher_fd}"
+                child = subprocess.Popen(cmd, executable=cmd[0],
+                    pass_fds=(launcher_fd, root_fd), cwd=profile_bound, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True)
             finally:
@@ -210,7 +219,7 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
                "QA_CANARY_FATAL_OUTPUT")
         # A CEF fatal may exist only in the isolated Chromium debug log.
         # Reject unsafe or oversized logs, never echo raw private diagnostics.
-        log_path = profile / "chrome_debug.log"
+        log_path = profile_bound / "chrome_debug.log"
         if os.path.lexists(log_path):
             fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as log_file:
