@@ -49,6 +49,36 @@ class FdBoundPayloadSyncTests(unittest.TestCase):
             self.assertEqual((kind, code),
                              ("InstallError", "PAYLOAD_NOT_REGULAR_FILE"))
 
+    def test_incomplete_walk_fails_closed_for_manifest_and_sync(self):
+        with tempfile.TemporaryDirectory(prefix="rc-walk-test-") as temp:
+            root = Path(temp) / "stage"
+            root.mkdir()
+            denied = root / "sub"
+            denied.mkdir()
+            (denied / "record.txt").write_bytes(b"fixture")
+            (root / "good.txt").write_bytes(b"fixture")
+            spec = importlib.util.spec_from_file_location("walk_error_under_test", SCRIPT)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            denied.chmod(0)
+            try:
+                try:
+                    with os.scandir(denied):
+                        pass
+                except PermissionError:
+                    pass
+                else:
+                    self.skipTest("Filesystem does not enforce directory denial")
+                for walk in (lambda: m.contents(root, root / "unused-helper"),
+                             lambda: m.sync_payload(root)):
+                    with self.subTest(walk=walk):
+                        with self.assertRaises(PermissionError):
+                            walk()
+            finally:
+                denied.chmod(0o700)
+            self.assertEqual(len(m.contents(root, root / "unused-helper")), 2)
+            m.sync_payload(root)
+
     def test_regular_files_and_intended_symlinks_are_safe(self):
         with tempfile.TemporaryDirectory(prefix="rc-sync-test-") as temp:
             root = Path(temp) / "stage"

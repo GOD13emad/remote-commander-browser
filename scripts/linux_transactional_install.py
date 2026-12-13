@@ -61,6 +61,11 @@ def sync_dir(path: Path):
         os.close(fd)
 
 
+def raise_walk_error(error: OSError):
+    """Refuse incomplete traversal rather than silently omitting entries."""
+    raise error
+
+
 def sync_payload(root: Path):
     """Sync staged files using held directory fds, never a reopened pathname.
 
@@ -68,7 +73,7 @@ def sync_payload(root: Path):
     an installer before the version-pointer transaction.
     """
     for _, _, filenames, directory_fd in os.fwalk(
-            root, topdown=False, follow_symlinks=False):
+            root, topdown=False, follow_symlinks=False, onerror=raise_walk_error):
         for name in filenames:
             entry = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
             if stat.S_ISLNK(entry.st_mode):
@@ -220,7 +225,7 @@ def contents(src: Path, helper: Path):
     """Manifest only fd-bound regular files; never follow a replaced parent."""
     entries = []
     for location, directories, filenames, parent_fd in os.fwalk(
-            src, topdown=True, follow_symlinks=False):
+            src, topdown=True, follow_symlinks=False, onerror=raise_walk_error):
         prefix = Path(location).relative_to(src)
         for name in sorted(set(directories + filenames)):
             rel = (prefix / name).as_posix()
